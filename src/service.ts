@@ -44,8 +44,17 @@ const loadSecret = (f: string) => {
 const saveSecret = (f: string, s: string) => { const tmp = `${f}.tmp`; rm(tmp); writeFileSync(tmp, s, { mode: 0o600 }); renameSync(tmp, f); };
 
 // Tools the extension runs; kind decides what happens to an interrupted job (see queue.ts).
-const TOOLS: Record<string, { kind: Kind; timeout: number }> = { ping: { kind: "read", timeout: 10_000 } };
-const QUEUE_WAIT_MS = 60_000; // a caller waits at most this long for its job to start
+// testWrite (side effect) exists only with ROBBER_TEST_TOOLS=1 for the test suite; no command calls it.
+const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
+  ping: { kind: "read", timeout: 10_000 },
+  ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
+};
+const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
+const LATE_CAP_MS = 30_000; // after a TIMEOUT, wait this long for the late answer before the next job
+// ponytail: a local process that holds 16 idle unauthenticated sockets blocks new extension connections (it could also just
+// take the port first); add a handshake deadline for sockets that never send hello if that ever matters.
+const MAX_UNAUTH = 16; // open sockets that have not authenticated; more are refused
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 class Interrupted extends Error {}
 
 type Peer = { hello: boolean; version: string | null; ok: boolean; ne: string | null; ns: string; auth: "none" | "failed" | "ok"; pairTried: boolean };
@@ -78,11 +87,14 @@ export async function startService(cfg: Cfg) {
   try { pinned = pinnedId(); } catch { /* unreadable bundle: fail closed */ }
   if (!pinned) console.error("[robber] warning: bundled extension manifest has no key; /ext refuses every connection");
 
-  // `ext` = the socket shown in status and used for jobs. An authenticated one is replaced only by another that authenticates.
-  let ext: Sock | null = null;
-  const authed = () => !!ext && ext.data.ok && ext.data.auth === "ok";
+  // `ext` = the authenticated socket that gets jobs. Only a socket that completes auth or pairing replaces it (and closes the old one);
+  // unauthenticated sockets never close anyone (Origin is forgeable). `shown` = latest socket that said hello, for status.
+  let ext: Sock | null = null, shown: Sock | null = null;
+  const peers = new Set<Sock>();
+  const authed = () => !!ext;
   const send = (ws: Sock, m: unknown) => ws.send(JSON.stringify(m));
   function promote(ws: Sock) {
+    shown = ws;
     if (ext === ws) return;
     const old = ext;
     ext = ws;
@@ -98,6 +110,7 @@ export async function startService(cfg: Cfg) {
       case "hello": { // once per socket; our nonce + (when paired) our proof go back with hello/reject
         if (d.hello) return;
         d.hello = true;
+        shown = ws;
         d.version = typeof msg.version === "string" ? msg.version : null;
         d.ok = compatible(d.version, VERSION);
         d.ne = typeof msg.nonce === "string" && NONCE_RE.test(msg.nonce) ? msg.nonce : null;
@@ -118,7 +131,7 @@ export async function startService(cfg: Cfg) {
         d.pairTried = true;
         let key = "";
         const r = pairCode.take((k) => macOk(msg.proof, mac(k, "pair-ext", cfg.port, d.ne!, d.ns)) && !!(key = k));
-        if (r !== "ok") return send(ws, { type: "pairFailed", reason: r === "bad" || r === "burned" ? "bad_code" : r === "expired" ? "expired" : "no_code" });
+        if (r !== "ok") return send(ws, { type: "pairFailed", reason: "pair_failed" }); // one reason: no hint whether a code is live
         const raw = randomBytes(32), ks = mac(key, "pair-key", cfg.port, d.ne, d.ns);
         secret = raw.toString("hex");
         saveSecret(secretFile, secret);
@@ -140,7 +153,7 @@ export async function startService(cfg: Cfg) {
   // ---- worker: ONE job at a time, so the browser never runs two things at once ----
   let seq = 0, working = false, stopping = false, idle: (() => void) | null = null;
   const pending = new Map<number, { ws: Sock; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  const waiters = new Map<number, ((j: Job) => void)[]>();
+  const waiters = new Map<number, ((r: Job | CliError) => void)[]>();
   function failPending(ws: Sock | null, why: string) {
     for (const [id, p] of pending) if (!ws || p.ws === ws) { pending.delete(id); p.reject(new Interrupted(why)); }
   }
@@ -149,23 +162,38 @@ export async function startService(cfg: Cfg) {
     for (const w of waiters.get(j.id) ?? []) w(j);
     waiters.delete(j.id);
   }
-  // ponytail: on TIMEOUT the extension may still be busy with that tool when the next job is sent; make tools abortable (ticket 03+) if that bites.
+  // Queued jobs past their deadline end with TIMEOUT (also ones an interrupt put back after the deadline).
+  const sweep = () => { if (!stopping) for (const j of q.expire()) notify(j); };
+  // `answered` settles on the extension's (possibly late) reply, a disconnect or stop; the TIMEOUT rejects `result` earlier.
   function call(ws: Sock, job: Job) {
     const id = ++seq;
-    return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(id); reject(new CliError("TIMEOUT", `${job.tool}: no answer from the extension within ${job.timeoutMs} ms`)); }, job.timeoutMs);
-      pending.set(id, { ws, resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+    let settle!: () => void;
+    const answered = new Promise<void>((r) => (settle = r));
+    const result = new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new CliError("TIMEOUT", `${job.tool}: no answer from the extension within ${job.timeoutMs} ms`)), job.timeoutMs);
+      const done = (f: () => void) => { clearTimeout(timer); pending.delete(id); settle(); f(); };
+      pending.set(id, { ws, resolve: (v) => done(() => resolve(v)), reject: (e) => done(() => reject(e)) });
       send(ws, { id, tool: job.tool, args: job.args });
     });
+    return { id, result, answered };
   }
   async function runJob(job: Job) {
     const ws = ext!;
     if (!q.start(job.id)) return;
-    let j: Job;
-    try { j = q.finish(job.id, await call(ws, job)); } catch (e: any) {
+    const c = call(ws, job);
+    let j: Job, late = false;
+    try { j = q.finish(job.id, await c.result); } catch (e: any) {
+      late = e instanceof CliError && e.code === "TIMEOUT";
       j = e instanceof Interrupted ? q.interrupt(job.id, e.message) : q.fail(job.id, e instanceof CliError ? e.code : "EXTENSION_ERROR", String(e?.message ?? e));
     }
     notify(j);
+    sweep();
+    if (late) { // the extension may still be running that tool: strictly one browser action at a time
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([c.answered, new Promise((r) => (t = setTimeout(r, LATE_CAP_MS)))]);
+      clearTimeout(t);
+      pending.delete(c.id);
+    }
   }
   async function pump() {
     if (working || stopping) return;
@@ -180,11 +208,8 @@ export async function startService(cfg: Cfg) {
   }
   const kick = () => { pump().catch((e) => console.error(`[robber] worker: ${e?.stack ?? e}`)); };
 
-  // Resolves with the final job; a job that has not started by the deadline is cancelled with TIMEOUT.
-  const waitFor = (id: number, ms: number) => new Promise<Job>((res) => {
-    const timer = setTimeout(() => { if (stopping) return; const c = q.cancel(id, "TIMEOUT", `not started within ${Math.round(ms / 1000)} s (extension busy or disconnected)`); if (c) notify(c); }, ms);
-    waiters.set(id, [...(waiters.get(id) ?? []), (j) => { clearTimeout(timer); res(j); }]);
-  });
+  // Resolves with the final job (sweep() guarantees one by the deadline), or SERVICE_STOPPED on stop.
+  const waitFor = (id: number) => new Promise<Job | CliError>((res) => waiters.set(id, [...(waiters.get(id) ?? []), res]));
   const jobError = (j: Job) => {
     const extra = { jobId: j.id };
     if (j.code === "TIMEOUT") return new CliError("TIMEOUT", `Job ${j.id}: ${j.error}`, j.state === "unverified" ? "It may have run: check the page before retrying." : "Retry; if it repeats run `robber doctor`.", extra);
@@ -193,7 +218,7 @@ export async function startService(cfg: Cfg) {
     return new CliError(j.code ?? "EXTENSION_ERROR", `Job ${j.id}: ${j.error ?? j.state}`, undefined, extra);
   };
   function notReady() {
-    const d = ext?.data;
+    const d = (ext ?? shown)?.data;
     if (!d?.hello) return new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber bridge enabled (`robber extension install` shows how), check the port in its popup, then pair it: `robber extension pair`.");
     if (!d.ok) return new CliError("VERSION_MISMATCH", `Extension v${d.version ?? "?"} does not match service v${VERSION} (same major.minor required).`, "Run `robber extension install`, then `robber extension reload`.");
     return new CliError("NOT_CONNECTED", d.auth === "failed" ? "Extension failed authentication." : "Extension connected but not paired.", "Run `robber extension pair` and paste the code into the robber bridge popup.");
@@ -201,10 +226,10 @@ export async function startService(cfg: Cfg) {
   const jobId = (p: any) => { const n = Number(p.id); if (!Number.isInteger(n) || n < 1) throw new CliError("USAGE", "Job id must be a positive integer"); return n; };
   const found = (id: number) => q.get(id) ?? (() => { throw new CliError("NOT_FOUND", `No job ${id}.`, "See `robber queue list`."); })();
 
-  const methods: Record<string, (p: any) => unknown> = {
+  const methods: Record<string, (p: any, signal?: AbortSignal) => unknown> = {
     // extensionId is proven by the Origin check, never the self-declared hello.extensionId.
     status: () => {
-      const d = ext?.data;
+      const d = (ext ?? shown)?.data;
       return {
         running: true, version: VERSION, port: cfg.port, pid: process.pid,
         connected: !!d?.hello, extension: d?.version ?? null, extensionId: d?.hello ? pinned : null, compatible: !!d?.ok, expectedExtensionId: pinned,
@@ -212,10 +237,17 @@ export async function startService(cfg: Cfg) {
         queue: q.counts(),
       };
     },
+    // To the authenticated extension, or else to version-rejected sockets: an old paired extension can still verify
+    // our proof (sent with reject) and obeys; that is how `extension install` + `extension reload` upgrades it.
     reloadExtension: () => {
-      if (!ext?.data.hello) throw new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber bridge enabled (`robber extension install` shows how) and check the port in its popup matches `robber service status`.");
-      send(ext, { type: "reload" }); // the extension obeys only after this service proved the secret
-      return { sent: true };
+      const rejected = secret ? [...peers].filter((p) => p.data.hello && !p.data.ok && p.data.ne) : [];
+      const to = ext ? [ext] : rejected;
+      if (!to.length) {
+        if (!shown?.data.hello) throw new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber bridge enabled (`robber extension install` shows how) and check the port in its popup matches `robber service status`.");
+        throw new CliError("NOT_CONNECTED", "Extension connected but not paired: it would ignore reload.", "Run `robber extension pair` and paste the code into the robber bridge popup, or click Reload in chrome://extensions.");
+      }
+      for (const ws of to) send(ws, { type: "reload" });
+      return { sent: true, to: ext ? "paired" : "version-rejected" };
     },
     pair: () => {
       const c = pairCode.issue(); // replaces any previous code
@@ -227,17 +259,22 @@ export async function startService(cfg: Cfg) {
       if (ext) { failPending(ext, "extension unpaired while the job was running"); ext.close(); } // reconnects and sees paired:false
       return { unpaired: true, wasPaired: was };
     },
-    call: async (p) => {
+    call: async (p, signal) => {
       const t = Object.hasOwn(TOOLS, p.tool) ? TOOLS[p.tool]! : null;
       if (!t) throw new CliError("USAGE", `Unknown tool ${p.tool}`);
       const timeoutMs = p.timeoutMs ?? t.timeout;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 600_000) throw new CliError("USAGE", "timeout must be 100..600000 ms");
       if (!authed()) throw notReady();
-      const job = q.enqueue(p.tool, p.args ?? {}, t.kind, timeoutMs);
+      const job = q.enqueue(p.tool, p.args ?? {}, t.kind, timeoutMs, QUEUE_WAIT_MS);
+      // caller gone (Ctrl-C, killed): a job that has not started must not run for nobody
+      const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
+      signal?.addEventListener("abort", onAbort);
       kick();
-      const j = await waitFor(job.id, timeoutMs + QUEUE_WAIT_MS);
-      if (j.state === "done") return j.result;
-      throw jobError(j);
+      const r = await waitFor(job.id);
+      signal?.removeEventListener("abort", onAbort);
+      if (r instanceof CliError) throw r;
+      if (r.state === "done") return r.result;
+      throw jobError(r);
     },
     queue: (p) => {
       if (p.op === "list") return { jobs: q.list(p.state).map(view), counts: q.counts() };
@@ -263,6 +300,7 @@ export async function startService(cfg: Cfg) {
         const url = new URL(req.url);
         if (url.pathname === "/ext") {
           if (!pinned || req.headers.get("origin") !== `chrome-extension://${pinned}`) return reply({ ok: false, error: { code: "FORBIDDEN", message: "Origin not allowed" } }, 403);
+          if ([...peers].filter((p) => p !== ext).length >= MAX_UNAUTH) return reply({ ok: false, error: { code: "BUSY", message: "Too many unauthenticated extension connections" } }, 503);
           const data: Peer = { hello: false, version: null, ok: false, ne: null, ns: randomBytes(16).toString("hex"), auth: "none", pairTried: false };
           return srv.upgrade(req, { data }) ? undefined : reply({ ok: false, error: { code: "USAGE", message: "WebSocket upgrade required" } }, 400);
         }
@@ -278,19 +316,20 @@ export async function startService(cfg: Cfg) {
         try { body = await req.json(); } catch { return reply({ ok: false, error: { code: "USAGE", message: "Body must be JSON" } }, 400); }
         const fn = Object.hasOwn(methods, body?.method) ? methods[body.method] : undefined;
         if (!fn) return reply({ ok: false, error: { code: "USAGE", message: `Unknown method ${body?.method}` } }, 400);
-        try { return reply({ ok: true, result: await fn(body.params ?? {}) }); } catch (e) {
+        try { return reply({ ok: true, result: await fn(body.params ?? {}, req.signal) }); } catch (e) {
           const err = e instanceof CliError ? e : new CliError("INTERNAL", String((e as Error)?.message ?? e));
           return reply({ ok: false, ...err.toJSON() });
         }
       },
       websocket: {
         idleTimeout: 120, // the service pings every 20 s
-        // A newcomer replaces an unauthenticated socket at once (e.g. extension reloaded); an authenticated one only when it authenticates too.
-        open(ws) { if (!authed()) promote(ws); },
+        open(ws) { peers.add(ws); },
         message(ws, data) { onExtMessage(ws, String(data)); },
         close(ws) {
+          peers.delete(ws);
           failPending(ws, "extension disconnected while the job was running");
           if (ext === ws) ext = null;
+          if (shown === ws) shown = ext;
         },
       },
     });
@@ -302,13 +341,18 @@ export async function startService(cfg: Cfg) {
   }
   writeFileSync(portFile, String(cfg.port), { mode: 0o600 });
   const ping = setInterval(() => ext?.send('{"type":"ping"}'), 20_000); // keeps the MV3 service worker awake
+  const sweeper = setInterval(sweep, 1000);
 
   async function stop() {
     if (stopping) return;
     stopping = true;
-    clearInterval(ping);
+    clearInterval(ping); clearInterval(sweeper);
     failPending(null, "service stopped while the job was running"); // read-only -> requeued, side effect -> unverified
     if (working) await new Promise<void>((r) => { idle = r; setTimeout(r, 1000); });
+    for (const [id, ws] of waiters) for (const w of ws) w(new CliError("SERVICE_STOPPED", `Service stopped before job ${id} finished.`, `After \`robber service start\` see \`robber queue show ${id}\`.`, { jobId: id }));
+    waiters.clear();
+    for (const p of peers) p.close();
+    await Promise.race([server.stop(), sleep(1000)]); // lets the SERVICE_STOPPED answers reach their callers
     await server.stop(true);
     q.close();
     rm(portFile);

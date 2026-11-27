@@ -68,7 +68,7 @@ async function onServerMessage(msg, st) {
         if (ok) fx.send = { type: 'auth', proof: await mac(st.secret, 'ext', st, ns) };
       } else auth = 'bad_service'; // never prove ourselves to a service that could not prove itself
       fx.set.robber_auth = auth;
-      fx.badge = !ok || auth === 'bad_service' ? '!' : '';
+      fx.badge = !ok || auth === 'bad_service' || auth === 'no_proof' ? '!' : '';
       return fx;
     }
     case 'ready':

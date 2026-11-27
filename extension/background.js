@@ -27,6 +27,7 @@ async function connect() {
   const sock = (ws = new WebSocket(url));
   const st = { version: VERSION, port, nonce: newNonce(), secret: s.robber_secret ?? null, code: pendingCode, ns: null, trusted: false, authed: false, blocked: false };
   let chain = Promise.resolve(); // one message at a time: handlers await crypto and storage
+  let tools = Promise.resolve(); // one tool at a time, even when the service sent the next call after a TIMEOUT
   sock.onopen = () => {
     chrome.storage.local.set({ robber_connected: true, robber_url: url });
     sock.send(JSON.stringify(helloMsg(st, chrome.runtime.id)));
@@ -43,7 +44,7 @@ async function connect() {
       if (fx.badge !== undefined) setBadge(fx.badge);
       if (fx.send) sock.send(JSON.stringify(fx.send));
       if (fx.reload) return chrome.runtime.reload();
-      if (fx.run) runTool(fx.run).then((r) => sock.readyState === WebSocket.OPEN && sock.send(JSON.stringify(r)));
+      if (fx.run) tools = tools.then(() => runTool(fx.run)).then((r) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(r)); });
     }).catch((e) => console.error('robber bridge:', e));
   };
   sock.onclose = () => {

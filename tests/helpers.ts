@@ -15,6 +15,11 @@ export async function until(fn: () => unknown, ms = 3000) {
 
 const proto = require("../extension/protocol.js");
 type Tool = (args: any) => unknown;
+// Direct RPC `call` (no CLI command exists for test-only tools); resolves to {result} or {error}.
+export async function rpcCall(svc: { dir: string; port: number }, tool: string, timeoutMs?: number) {
+  const { rpc } = await import("../src/client");
+  return rpc("call", { tool, timeoutMs }, { dir: svc.dir, port: svc.port }).then((result: unknown) => ({ result, error: undefined as any }), (error: any) => ({ result: undefined, error }));
+}
 export const DEFAULT_TOOLS: Record<string, Tool> = { ping: () => ({ version: VERSION, tabs: 3 }) };
 
 // Fake extension over the real /ext WebSocket, driven by the real extension/protocol.js (handshake, pairing, call gate).
@@ -85,11 +90,12 @@ export async function cli(args: string[], env: Record<string, string> = {}) {
 }
 
 // Real service in a child process on a throwaway dir + port. Retries if a parallel test steals the port.
-export async function startSvc() {
+// extra: e.g. ROBBER_TEST_TOOLS=1 (adds the side-effect tool testWrite), ROBBER_QUEUE_WAIT_MS.
+export async function startSvc(extra: Record<string, string> = {}) {
   let last = "";
   for (let i = 0; i < 3; i++) {
     const dir = tmpDir(), port = await freePort();
-    const env = { ROBBER_HOME: dir, ROBBER_PORT: String(port) };
+    const env = { ROBBER_HOME: dir, ROBBER_PORT: String(port), ...extra };
     const run = (...a: string[]) => cli(a, env);
     const r = await run("service", "start");
     if (r.code === 0) return { dir, port, env, run, stop: async () => { await run("service", "stop"); rmSync(dir, { recursive: true, force: true }); } };

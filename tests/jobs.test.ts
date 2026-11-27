@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
-import { Queue } from "../src/queue";
-import { fakeExt, pairedExt, readPid, startSvc, until, VERSION } from "./helpers";
+import { fakeExt, pairedExt, readPid, rpcCall, ROOT, sleep, startSvc, until, VERSION } from "./helpers";
 
 // A tool that waits until released: proves one-at-a-time and lets tests act mid-job.
 function held() {
@@ -13,7 +11,8 @@ function held() {
     active--;
     return { version: VERSION, tabs: 1 };
   };
-  return { tools: { ping }, gates, release: () => gates.shift()?.(), get maxActive() { return maxActive; } };
+  const testWrite = async () => { await ping(); return { wrote: true }; };
+  return { tools: { ping, testWrite }, gates, release: () => gates.shift()?.(), get maxActive() { return maxActive; } };
 }
 const jobs = async (svc: any) => (await svc.run("queue", "list")).json.jobs as any[];
 
@@ -117,7 +116,7 @@ describe("queue through the service", () => {
     } finally { await svc.stop(); }
   });
 
-  test("service killed mid-job: read-only requeued and finished after restart; side-effect -> unverified, never sent", async () => {
+  test("service killed mid-job: read-only requeued and finished after restart", async () => {
     const svc = await startSvc();
     try {
       const h = held();
@@ -126,20 +125,149 @@ describe("queue through the service", () => {
       await until(() => e1.calls.length === 1);
       process.kill(readPid(svc.dir), "SIGKILL");
       await until(() => e1.ws.readyState === WebSocket.CLOSED);
-      // a side-effect job that was running when the service died
-      const q = new Queue(join(svc.dir, "queue.db"));
-      const w = q.enqueue("click", { id: "e1" }, "write", 1000);
-      q.start(w.id);
-      q.close();
-
       expect((await svc.run("service", "start")).code).toBe(0);
-      const before = await jobs(svc);
-      expect(before.find((j) => j.id === w.id)).toMatchObject({ state: "unverified" });
-      expect(before.find((j) => j.tool === "ping")!.state).toBe("queued");
+      expect((await jobs(svc))[0].state).toBe("queued");
       const e2 = await fakeExt(svc.port, { secret: e1.st.secret });
-      await until(async () => (await jobs(svc)).find((j) => j.tool === "ping")!.state === "done");
+      await until(async () => (await jobs(svc))[0].state === "done");
       expect(e2.calls.map((c) => c.tool)).toEqual(["ping"]);
       e2.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("service killed with a side-effect job running and one queued: running -> unverified, queued -> cancelled ORPHANED; neither is sent again", async () => {
+    const svc = await startSvc({ ROBBER_TEST_TOOLS: "1" });
+    try {
+      const h = held();
+      const e1 = await pairedExt(svc, { tools: h.tools });
+      void rpcCall(svc, "testWrite");
+      await until(() => e1.calls.length === 1);
+      void rpcCall(svc, "testWrite");
+      await until(async () => (await jobs(svc)).length === 2);
+      process.kill(readPid(svc.dir), "SIGKILL");
+      await until(() => e1.ws.readyState === WebSocket.CLOSED);
+      expect((await svc.run("service", "start")).code).toBe(0);
+      const [queued, running] = await jobs(svc);
+      expect(running).toMatchObject({ tool: "testWrite", state: "unverified" });
+      expect(queued).toMatchObject({ tool: "testWrite", state: "cancelled", code: "ORPHANED" });
+      const e2 = await fakeExt(svc.port, { secret: e1.st.secret, tools: h.tools });
+      await sleep(300);
+      expect(e2.calls).toEqual([]);
+      e2.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("side-effect job: extension disconnect -> UNVERIFIED to the caller, never re-sent on reconnect", async () => {
+    const svc = await startSvc({ ROBBER_TEST_TOOLS: "1" });
+    try {
+      const h = held();
+      const e1 = await pairedExt(svc, { tools: h.tools });
+      const r = rpcCall(svc, "testWrite");
+      await until(() => e1.calls.length === 1);
+      e1.close();
+      const { error } = await r;
+      expect(error).toMatchObject({ code: "UNVERIFIED" });
+      expect(error.hint).toContain("check the page");
+      expect((await jobs(svc))[0]).toMatchObject({ state: "unverified" });
+      const e2 = await fakeExt(svc.port, { secret: e1.st.secret, tools: h.tools });
+      await sleep(300);
+      expect(e2.calls).toEqual([]);
+      e2.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("side-effect job timeout -> TIMEOUT to the caller, job unverified; the next job waits for the late answer (one browser action at a time)", async () => {
+    const svc = await startSvc({ ROBBER_TEST_TOOLS: "1" });
+    try {
+      const h = held();
+      const e = await pairedExt(svc, { tools: h.tools });
+      const { error } = await rpcCall(svc, "testWrite", 300);
+      expect(error).toMatchObject({ code: "TIMEOUT" });
+      expect(error.hint).toContain("may have run");
+      expect((await jobs(svc))[0]).toMatchObject({ state: "unverified", code: "TIMEOUT" });
+      const next = svc.run("extension", "ping");
+      await sleep(500);
+      expect(e.calls.length).toBe(1); // still busy with testWrite
+      h.release(); // late answer arrives
+      await until(() => e.calls.length === 2);
+      h.release();
+      expect((await next).code).toBe(0);
+      expect(h.maxActive).toBe(1);
+      e.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("a job not started by its deadline (timeout + queue wait) -> TIMEOUT, cancelled", async () => {
+    const svc = await startSvc({ ROBBER_QUEUE_WAIT_MS: "300" });
+    try {
+      const h = held();
+      const e = await pairedExt(svc, { tools: h.tools });
+      const first = svc.run("extension", "ping", "--timeout", "5000");
+      await until(() => e.calls.length === 1);
+      const late = await svc.run("extension", "ping", "--timeout", "200");
+      expect(late.errJson.error.code).toBe("TIMEOUT");
+      expect(late.errJson.error.message).toContain("not started");
+      expect((await jobs(svc))[0]).toMatchObject({ state: "cancelled", code: "TIMEOUT" });
+      h.release();
+      expect((await first).code).toBe(0);
+      e.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("a job interrupted back to queued after its deadline -> TIMEOUT, the caller does not wait forever", async () => {
+    const svc = await startSvc({ ROBBER_QUEUE_WAIT_MS: "300" });
+    try {
+      const h = held();
+      const e1 = await pairedExt(svc, { tools: h.tools });
+      const first = svc.run("extension", "ping", "--timeout", "5000");
+      await until(() => e1.calls.length === 1);
+      const t0 = Date.now();
+      const second = svc.run("extension", "ping", "--timeout", "1000"); // deadline ~ t0 + 1300
+      await until(async () => (await jobs(svc)).length === 2);
+      await sleep(Math.max(0, t0 + 1000 - Date.now()));
+      h.release(); // second starts ~t0+1000, its own timeout would end it ~t0+2000
+      await until(() => e1.calls.length === 2);
+      await sleep(Math.max(0, t0 + 1600 - Date.now()));
+      e1.close(); // interrupted after the deadline: requeued, then expired
+      const r = await second;
+      expect(r.errJson.error.code).toBe("TIMEOUT");
+      expect((await first).code).toBe(0);
+    } finally { await svc.stop(); }
+  }, 15_000);
+
+  test("caller killed (Ctrl-C) while its job waits: the job is cancelled, never sent", async () => {
+    const svc = await startSvc();
+    try {
+      const h = held();
+      const e = await pairedExt(svc, { tools: h.tools });
+      const first = svc.run("extension", "ping");
+      await until(() => e.calls.length === 1);
+      const p = Bun.spawn([process.execPath, "src/cli.ts", "extension", "ping"], { cwd: ROOT, env: { ...process.env, ...svc.env }, stdout: "ignore", stderr: "ignore" });
+      await until(async () => (await jobs(svc)).length === 2);
+      p.kill("SIGINT");
+      await until(async () => (await jobs(svc))[0].state === "cancelled");
+      h.release();
+      expect((await first).code).toBe(0);
+      await sleep(200);
+      expect(e.calls.length).toBe(1);
+      e.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("graceful stop mid-job: waiting callers get SERVICE_STOPPED with their job id", async () => {
+    const svc = await startSvc();
+    try {
+      const h = held();
+      const e = await pairedExt(svc, { tools: h.tools });
+      const running = svc.run("extension", "ping");
+      await until(() => e.calls.length === 1);
+      const queued = svc.run("extension", "ping");
+      await until(async () => (await jobs(svc)).length === 2);
+      expect((await svc.run("service", "stop")).code).toBe(0);
+      for (const r of [await running, await queued]) {
+        expect(r.errJson.error.code).toBe("SERVICE_STOPPED");
+        expect(r.errJson.error.jobId).toBeNumber();
+        expect(r.code).toBe(6);
+      }
     } finally { await svc.stop(); }
   });
 });

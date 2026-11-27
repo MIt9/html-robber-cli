@@ -81,6 +81,11 @@ describe("handshake", () => {
     expect(h.state.blocked).toBe(true);
   });
 
+  test("a service that sends no proof is unproven: badge !", async () => {
+    const fx = await p.onServerMessage({ type: "hello", version: "0.3.0", paired: true }, st({ secret: SECRET }));
+    expect(fx).toMatchObject({ badge: "!", state: { trusted: false }, set: { robber_auth: "no_proof" } });
+  });
+
   test("unpaired states are reported, not acted on", async () => {
     expect((await p.onServerMessage({ type: "hello", version: "0.3.0", nonce: NS, paired: false }, st({ secret: SECRET }))).set.robber_auth).toBe("service_unpaired");
     expect((await p.onServerMessage({ type: "hello", version: "0.3.0", nonce: NS, paired: true, proof: "00" }, st())).set.robber_auth).toBe("not_paired");

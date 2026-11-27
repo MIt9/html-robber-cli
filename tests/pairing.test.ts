@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { pinnedId } from "../src/ext";
 import { PairCode, PAIR_TTL_MS } from "../src/pair";
-import { fakeExt, pairedExt, sleep, startSvc, until } from "./helpers";
+import { fakeExt, pairedExt, sleep, startSvc, until, VERSION } from "./helpers";
 
 const status = async (svc: any) => (await svc.run("service", "status")).json;
 
 describe("PairCode", () => {
-  test("16-char code shown in groups, single use, 10 min TTL, burned after 5 wrong tries", () => {
+  test("16-char code shown in groups, single use, 10 min TTL; wrong tries never burn or lock it", () => {
     let now = 1_000;
     const pc = new PairCode(() => now);
     const c = pc.issue();
@@ -21,10 +23,9 @@ describe("PairCode", () => {
     pc.issue(); now += PAIR_TTL_MS + 1;
     expect(pc.take(() => true)).toBe("expired");
 
-    pc.issue();
-    for (let i = 0; i < 4; i++) expect(pc.take(() => false)).toBe("bad");
-    expect(pc.take(() => false)).toBe("burned");
-    expect(pc.take(() => true)).toBe("none");
+    const k2 = pc.issue().code.replace(/-/g, "");
+    for (let i = 0; i < 50; i++) expect(pc.take(() => false)).toBe("bad"); // never burned or locked
+    expect(pc.take((k) => k === k2)).toBe("ok");
   });
 });
 
@@ -125,13 +126,57 @@ describe("pairing over /ext", () => {
     } finally { await svc.stop(); }
   });
 
-  test("5 wrong pairing proofs burn the code", async () => {
+  test("wrong pairing proofs do not burn the code; every failure looks the same", async () => {
     const svc = await startSvc();
     try {
+      const none = await fakeExt(svc.port, { code: "ZZZZ-ZZZZ-ZZZZ-ZZZZ" }); // no live code
       const code = (await svc.run("extension", "pair")).json.code as string;
-      for (let i = 0; i < 5; i++) (await fakeExt(svc.port, { code: "ZZZZ-ZZZZ-ZZZZ-ZZZZ" })).close();
-      expect((await fakeExt(svc.port, { code })).stored.robber_auth).toBe("pair_failed");
-      expect(existsSync(join(svc.dir, "ext-secret"))).toBe(false);
+      const reasons = [none.received.find((m) => m.type === "pairFailed")];
+      for (let i = 0; i < 6; i++) { const e = await fakeExt(svc.port, { code: "ZZZZ-ZZZZ-ZZZZ-ZZZZ" }); reasons.push(e.received.find((m) => m.type === "pairFailed")); e.close(); }
+      expect(new Set(reasons.map((r) => JSON.stringify(r))).size).toBe(1); // no hint whether a code is live
+      expect((await fakeExt(svc.port, { code })).stored.robber_auth).toBe("ok");
+    } finally { await svc.stop(); }
+  });
+
+  test("service-side port binding: an auth proof made for another port is refused", async () => {
+    const svc = await startSvc();
+    try {
+      (await pairedExt(svc)).close();
+      const secret = readFileSync(join(svc.dir, "ext-secret"), "utf8").trim();
+      const tryAuth = async (port: number) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${svc.port}/ext`, { headers: { Origin: `chrome-extension://${pinnedId()}` } } as any);
+        const got: any[] = [];
+        ws.onmessage = (e) => got.push(JSON.parse(String(e.data)));
+        await new Promise((r) => (ws.onopen = r));
+        const ne = "3".repeat(32);
+        ws.send(JSON.stringify({ type: "hello", version: VERSION, nonce: ne }));
+        await until(() => got.length);
+        const ns = got[0].nonce;
+        ws.send(JSON.stringify({ type: "auth", proof: createHmac("sha256", secret).update(`ext|${port}|${ne}|${ns}`).digest("hex") }));
+        await until(() => got.length > 1);
+        ws.close();
+        return got[1].type;
+      };
+      expect(await tryAuth(svc.port + 1)).toBe("authFailed");
+      expect(await tryAuth(svc.port)).toBe("ready");
+    } finally { await svc.stop(); }
+  });
+
+  test("an unauthenticated newcomer never closes another unauthenticated socket; at most 16 are kept", async () => {
+    const svc = await startSvc();
+    try {
+      const a = await fakeExt(svc.port);
+      const b = await fakeExt(svc.port);
+      await sleep(100);
+      expect(a.ws.readyState).toBe(WebSocket.OPEN);
+      const more = [];
+      for (let i = 0; i < 14; i++) more.push(await fakeExt(svc.port, { version: null }));
+      await expect(fakeExt(svc.port, { version: null })).rejects.toThrow(); // 17th unauthenticated socket refused
+      for (const x of [b, ...more]) x.close();
+      await sleep(100);
+      const code = (await svc.run("extension", "pair")).json.code;
+      expect((await fakeExt(svc.port, { code })).stored.robber_auth).toBe("ok");
+      await until(() => a.ws.readyState === WebSocket.OPEN); // still open: only an authenticated socket replaces `ext`, and a was never it
     } finally { await svc.stop(); }
   });
 

@@ -50,16 +50,22 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 - Every service → extension call is a job in `queue.db`: id, tool, args, kind (`read` | `write`), state
   (`queued|running|done|failed|cancelled|unverified`), result, code, error, attempts, created/started/finished.
 - One worker, strictly one job at a time, FIFO; runs only while a paired, authenticated, version-compatible
-  extension is connected. The CLI enqueues and waits (synchronous for the caller); per-job timeout → `TIMEOUT`;
-  a job not started within timeout + 60 s is cancelled with `TIMEOUT`.
+  extension is connected. The CLI enqueues and waits (synchronous for the caller); per-job timeout → `TIMEOUT`.
+  After a `TIMEOUT` the worker waits for the extension's late answer (max 30 s) before the next job; the extension
+  also runs tools one at a time.
+- Deadline per job = created + timeout + 60 s: a job still queued then (also one requeued after an interrupt) is
+  cancelled with `TIMEOUT`. A caller that goes away (Ctrl-C) cancels its job if it has not started.
+  `service stop` answers waiting callers with `SERVICE_STOPPED` (exit 6) and the job id.
 - Interrupted (extension disconnect, service stop or crash): `read` → requeued (at most 2 runs, then `failed`
   `INTERRUPTED`); `write` → `unverified`, never re-sent. A `write` job that times out is `unverified` too.
+  After a restart, queued `write` jobs are cancelled `ORPHANED` (their caller is gone).
 - `queue cancel` only for `queued` jobs; the waiting caller gets `CANCELLED`. Last 1000 finished jobs kept.
 
 ## Pairing (mutual)
 
-- `robber extension pair` → one-time code (16 chars, 80 bits, 10 min, single use, burned after 5 wrong tries,
-  service memory only) → user pastes it into the popup.
+- `robber extension pair` → one-time code (16 chars, 80 bits, 10 min, single use, service memory only) → user
+  pastes it into the popup. Wrong proofs neither burn nor lock the code (a forged peer could otherwise deny the
+  user); one try per socket; every failure is the same `pairFailed{reason:"pair_failed"}`.
 - Every socket: extension `hello{version, nonce:ne}` → service `hello|reject{nonce:ns, paired, proof?}`.
   Transcript `T(label) = label|port|ne|ns`; all proofs are HMAC-SHA256 over it. The port binds proofs to the
   socket, so a listener on another port cannot relay a real handshake.
@@ -71,7 +77,10 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
   never sent after pairing. One auth/pair attempt per socket.
 - Until authenticated: no jobs to the socket; `service status` shows `connected, not paired` / `auth failed`.
   The extension runs no tool and obeys no `reload`/`resume` from a service that has not proved the secret
-  (badge `!`). An unauthenticated newcomer never replaces an authenticated socket.
+  (badge `!`). Only a socket that completes auth or pairing replaces (and closes) the authenticated one; other
+  sockets never close anyone; at most 16 unauthenticated sockets are kept (more get 503).
+- `extension reload` goes to the authenticated extension, or else to version-rejected sockets (an old paired
+  extension verifies the proof sent with `reject`); otherwise `NOT_CONNECTED`.
 - `robber extension unpair` deletes the secret and drops the socket. Origin pinning stays as an extra layer.
 
 ## Tabs

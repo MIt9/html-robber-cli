@@ -70,7 +70,7 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 | `HALT` | 3 | login wall / captcha / checkpoint; `service resume` required |
 | `NOT_CONNECTED` | 4 | extension not connected, not paired or failed authentication |
 | `STALE_REF` | 5 | element id from an old snapshot; run `snap` |
-| `SERVICE_UNAVAILABLE`, `UNAUTHORIZED` | 6 | service not running / token rejected |
+| `SERVICE_UNAVAILABLE`, `UNAUTHORIZED`, `SERVICE_STOPPED` | 6 | service not running / token rejected / stopped while the job waited |
 | `PORT_IN_USE` | 8 | port owned by another process (port + PID + hint) |
-| `TIMEOUT`, `CANCELLED`, `UNVERIFIED`, `INTERRUPTED`, `INVALID_STATE`, `EXTENSION_ERROR` | 1 | job outcomes (see `queue show`) |
+| `TIMEOUT`, `CANCELLED`, `UNVERIFIED`, `INTERRUPTED`, `ORPHANED`, `INVALID_STATE`, `EXTENSION_ERROR` | 1 | job outcomes (see `queue show`) |
 | `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |

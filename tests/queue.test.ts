@@ -55,9 +55,26 @@ describe("Queue", () => {
     expect(q.fail(w.id, "TIMEOUT", "no answer")).toMatchObject({ state: "unverified", code: "TIMEOUT" });
   });
 
+  test("deadline = created + timeout + wait: expire() ends queued jobs past it with TIMEOUT, also ones requeued after an interrupt", () => {
+    let now = 1000;
+    const q = new Queue(join(tmpDir(), "queue.db"), () => now);
+    const a = q.enqueue("ping", {}, "read", 100, 50), b = q.enqueue("ping", {}, "read", 100, 500);
+    expect(a.deadline).toBe(1150);
+    q.start(a.id);
+    now = 1200;
+    expect(q.expire()).toEqual([]); // running: its own timeout ends it
+    q.interrupt(a.id, "disconnected"); // back to queued, but past its deadline
+    expect(q.expire().map((j) => [j.id, j.state, j.code])).toEqual([[a.id, "cancelled", "TIMEOUT"]]);
+    expect(q.next()!.id).toBe(b.id);
+    now = 1601;
+    expect(q.expire().map((j) => j.id)).toEqual([b.id]);
+    expect(q.next()).toBeUndefined();
+  });
+
   test("survives reopen; recover(): running read -> queued, running write -> unverified", () => {
     const { dir, q } = open();
     const r = q.enqueue("ping", {}, "read", 1000), w = q.enqueue("click", {}, "write", 1000), waiting = q.enqueue("ping", {}, "read", 1000);
+    const orphan = q.enqueue("click", {}, "write", 1000);
     q.start(r.id); q.start(w.id);
     q.close();
     const q2 = new Queue(join(dir, "queue.db"));
@@ -66,7 +83,8 @@ describe("Queue", () => {
     expect(q2.get(w.id)).toMatchObject({ state: "unverified" });
     expect(q2.get(w.id)!.error).toContain("restart");
     expect(q2.get(waiting.id)!.state).toBe("queued");
-    expect(q2.list().map((j) => j.id)).toEqual([waiting.id, w.id, r.id]);
+    expect(q2.list().map((j) => j.id)).toEqual([orphan.id, waiting.id, w.id, r.id]);
+    expect(q2.get(orphan.id)).toMatchObject({ state: "cancelled", code: "ORPHANED" }); // its caller died with the service: never sent
     expect(q2.list("unverified").map((j) => j.id)).toEqual([w.id]);
   });
 });

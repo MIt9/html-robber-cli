@@ -103,31 +103,45 @@ describe("/ext WebSocket", () => {
     } finally { await svc.stop(); }
   });
 
-  test("a newer connection replaces the old one", async () => {
+  test("a newer authenticated connection replaces the old one", async () => {
     const svc = await startSvc();
     try {
-      const a = await fakeExt(svc.port);
+      const a = await pairedExt(svc);
       let closed = false;
       a.ws.addEventListener("close", () => (closed = true));
-      const b = await fakeExt(svc.port, { version: PATCH });
+      const b = await fakeExt(svc.port, { version: PATCH, secret: a.st.secret });
       await until(() => closed);
       expect((await svc.run("service", "status")).json.extension).toBe(PATCH);
       b.close();
     } finally { await svc.stop(); }
   });
 
-  test("extension reload: NOT_CONNECTED exit 4 with hint; sends {type:reload} even to a rejected extension", async () => {
+  test("extension reload: NOT_CONNECTED unless paired; reaches a paired extension and a version-rejected one that can verify us", async () => {
     const svc = await startSvc();
     try {
       const r = await svc.run("extension", "reload");
       expect(r.code).toBe(4);
       expect(r.errJson.error.code).toBe("NOT_CONNECTED");
       expect(r.errJson.error.hint).toContain("robber extension install");
-      const e = await fakeExt(svc.port, { version: NEXT_MINOR });
+      const intruder = await fakeExt(svc.port); // connected, not paired: gets nothing
+      const n = await svc.run("extension", "reload");
+      expect(n.code).toBe(4);
+      expect(n.errJson.error.hint).toContain("robber extension pair");
+      expect(intruder.received.some((m) => m.type === "reload")).toBe(false);
+      intruder.close();
+
+      const p = await pairedExt(svc);
+      expect((await svc.run("extension", "reload")).json.sent).toBe(true);
+      await until(() => p.received.some((m) => m.type === "reload"));
+      p.close();
+      await until(async () => (await svc.run("service", "status")).json.connected === false);
+
+      const old = await fakeExt(svc.port, { version: NEXT_MINOR, secret: p.st.secret }); // after `extension install` of a newer binary
+      expect(old.st.trusted).toBe(true);
       const ok = await svc.run("extension", "reload");
       expect(ok.code).toBe(0);
-      await until(() => e.received.some((m) => m.type === "reload"));
-      e.close();
+      await until(() => old.received.some((m) => m.type === "reload"));
+      old.close();
     } finally { await svc.stop(); }
   });
 });

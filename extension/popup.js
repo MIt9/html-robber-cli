@@ -10,7 +10,8 @@ const AUTH_TEXT = {
   bad_service: ['Service failed its proof: NOT trusted, nothing runs. Another program on this port? Check `robber service status`, or pair again.', 'err'],
   rejected: ['Service rejected this extension (secret revoked?). Pair again.', 'err'],
   pair_failed: ['Pairing failed (wrong, used or expired code). Run `robber extension pair` for a new code.', 'err'],
-  no_proof: ['Service sent no proof: NOT trusted.', 'err'],
+  no_proof: ['Service sent no proof: NOT trusted, nothing runs.', 'err'],
+  mismatch: ['Service verified, but versions differ (see above): nothing runs until the extension is updated.', 'err'],
 };
 
 async function refresh() {

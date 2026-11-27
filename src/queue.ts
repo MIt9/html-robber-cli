@@ -7,7 +7,7 @@ export type Kind = "read" | "write";
 export type State = "queued" | "running" | "done" | "failed" | "cancelled" | "unverified";
 export type Job = {
   id: number; tool: string; args: any; kind: Kind; state: State; result?: unknown; code?: string; error?: string;
-  timeoutMs: number; attempts: number; createdAt: number; startedAt?: number; finishedAt?: number;
+  timeoutMs: number; deadline: number; attempts: number; createdAt: number; startedAt?: number; finishedAt?: number;
 };
 export const FINAL = new Set<State>(["done", "failed", "cancelled", "unverified"]);
 const KEEP_FINAL = 1000; // ponytail: oldest finished jobs beyond this are pruned
@@ -19,7 +19,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS jobs (
   kind TEXT NOT NULL CHECK (kind IN ('read','write')),
   state TEXT NOT NULL CHECK (state IN ('queued','running','done','failed','cancelled','unverified')),
   result TEXT, code TEXT, error TEXT,
-  timeout_ms INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+  timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);`;
@@ -27,7 +27,7 @@ CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);`;
 const toJob = (r: any): Job => ({
   id: r.id, tool: r.tool, args: JSON.parse(r.args), kind: r.kind, state: r.state,
   ...(r.result !== null && { result: JSON.parse(r.result) }), ...(r.code !== null && { code: r.code }), ...(r.error !== null && { error: r.error }),
-  timeoutMs: r.timeout_ms, attempts: r.attempts, createdAt: r.created_at,
+  timeoutMs: r.timeout_ms, deadline: r.deadline, attempts: r.attempts, createdAt: r.created_at,
   ...(r.started_at !== null && { startedAt: r.started_at }), ...(r.finished_at !== null && { finishedAt: r.finished_at }),
 });
 
@@ -38,6 +38,8 @@ export class Queue {
     this.db = new Database(file);
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
     this.db.exec(SCHEMA);
+    // a queue.db from the first 0.3.0 build has no deadline column
+    if (!(this.db.query("PRAGMA table_info(jobs)").all() as any[]).some((c) => c.name === "deadline")) this.db.exec("ALTER TABLE jobs ADD COLUMN deadline INTEGER NOT NULL DEFAULT 0");
   }
   close() { this.db.close(); }
 
@@ -49,8 +51,14 @@ export class Queue {
     return j;
   }
 
-  enqueue(tool: string, args: object, kind: Kind, timeoutMs: number): Job {
-    return this.row("INSERT INTO jobs (tool,args,kind,state,timeout_ms,created_at) VALUES (?,?,?,'queued',?,?) RETURNING *", tool, JSON.stringify(args), kind, timeoutMs, this.now())!;
+  // deadline: a job still queued after created + timeout + wait is never started (its caller has given up).
+  enqueue(tool: string, args: object, kind: Kind, timeoutMs: number, waitMs = 60_000): Job {
+    const t = this.now();
+    return this.row("INSERT INTO jobs (tool,args,kind,state,timeout_ms,deadline,created_at) VALUES (?,?,?,'queued',?,?,?) RETURNING *", tool, JSON.stringify(args), kind, timeoutMs, t + timeoutMs + waitMs, t)!;
+  }
+  expire(): Job[] {
+    return (this.db.query("SELECT id FROM jobs WHERE state='queued' AND deadline<=?").all(this.now()) as any[])
+      .map((r) => this.cancel(r.id, "TIMEOUT", "not started before its deadline (extension busy or disconnected)")!);
   }
   get(id: number) { return this.row("SELECT * FROM jobs WHERE id=?", id); }
   next() { return this.row("SELECT * FROM jobs WHERE state='queued' ORDER BY id LIMIT 1"); }
@@ -77,7 +85,11 @@ export class Queue {
     if (j.attempts >= MAX_RUNS) return this.end(id, "failed", { code: "INTERRUPTED", error: `${why} (interrupted ${j.attempts} times)` });
     return this.row("UPDATE jobs SET state='queued', error=? WHERE id=? RETURNING *", why, id)!;
   }
-  recover() { for (const j of this.list("running", 1e9)) this.interrupt(j.id, "service restarted while the job was running"); }
+  // After a restart no caller waits any more: a queued side effect must not fire hours later.
+  recover() {
+    for (const j of this.list("running", 1e9)) this.interrupt(j.id, "service restarted while the job was running");
+    for (const j of this.list("queued", 1e9)) if (j.kind === "write") this.cancel(j.id, "ORPHANED", "service restarted before the job started; its caller is gone");
+  }
 }
 
 // JSON view: ISO timestamps.
