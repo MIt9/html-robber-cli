@@ -71,6 +71,16 @@ describe("Queue", () => {
     expect(q.next()).toBeUndefined();
   });
 
+  test("start() refuses a job past its deadline, atomically (never sent)", () => {
+    let now = 1000;
+    const q = new Queue(join(tmpDir(), "queue.db"), () => now);
+    const a = q.enqueue("click", {}, "write", 100, 50);
+    now = 1150;
+    expect(q.start(a.id)).toBe(false);
+    expect(q.get(a.id)!.state).toBe("queued");
+    expect(q.expire().map((j) => j.id)).toEqual([a.id]);
+  });
+
   test("survives reopen; recover(): running read -> queued, running write -> unverified", () => {
     const { dir, q } = open();
     const r = q.enqueue("ping", {}, "read", 1000), w = q.enqueue("click", {}, "write", 1000), waiting = q.enqueue("ping", {}, "read", 1000);

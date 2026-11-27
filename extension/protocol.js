@@ -81,7 +81,8 @@ async function onServerMessage(msg, st) {
       if (!st.code || !st.ns) return {};
       const bad = { consumeCode: true, state: { code: null }, set: { robber_auth: 'bad_service' }, badge: '!' };
       const box = unhex(msg.box);
-      if (!box || box.length !== 32 || !(await macOk(st.code, 'pair-svc', st, st.ns, msg.proof))) return bad;
+      // encrypt-then-MAC: the proof covers the box, so a relay cannot swap or corrupt the secret
+      if (!box || box.length !== 32 || !(await macOk(st.code, 'pair-svc', st, `${st.ns}|${msg.box}`, msg.proof))) return bad;
       const ks = unhex(await mac(st.code, 'pair-key', st, st.ns));
       const secret = hex(box.map((b, i) => b ^ ks[i]));
       return { consumeCode: true, state: { code: null, secret, trusted: true, authed: true }, set: { robber_secret: secret, robber_auth: 'ok' }, remove: ['robber_pairError'], badge: 'on' };
@@ -97,4 +98,21 @@ async function onServerMessage(msg, st) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { DEFAULT_PORT, parsePort, wsUrl, compatible, normCode, newNonce, helloMsg, onServerMessage };
+// One tool at a time for the whole service-worker lifetime, across sockets. A dropped socket (closed, replaced,
+// revoked) never gets its not-yet-started calls run, nor an answer for one that was running.
+function toolQueue(runTool, send) {
+  let chain = Promise.resolve();
+  const dead = new Set(); // ponytail: grows by one entry per closed socket; fine for a worker that lives minutes to hours
+  return {
+    push(sock, call) {
+      chain = chain.then(async () => {
+        if (dead.has(sock)) return;
+        const r = await runTool(call);
+        if (!dead.has(sock)) send(sock, r);
+      }).catch(() => {});
+    },
+    drop(sock) { dead.add(sock); },
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = { DEFAULT_PORT, parsePort, wsUrl, compatible, normCode, newNonce, helloMsg, onServerMessage, toolQueue };

@@ -268,6 +268,13 @@ describe("queue through the service", () => {
         expect(r.errJson.error.jobId).toBeNumber();
         expect(r.code).toBe(6);
       }
+      // nobody waits for them any more: cancelled, not rerun after the next start
+      expect((await svc.run("service", "start")).code).toBe(0);
+      expect((await jobs(svc)).map((j) => [j.state, j.code])).toEqual([["cancelled", "SERVICE_STOPPED"], ["cancelled", "SERVICE_STOPPED"]]);
+      const e2 = await fakeExt(svc.port, { secret: e.st.secret });
+      await sleep(300);
+      expect(e2.calls).toEqual([]);
+      e2.close();
     } finally { await svc.stop(); }
   });
 });

@@ -137,7 +137,8 @@ export async function startService(cfg: Cfg) {
         saveSecret(secretFile, secret);
         d.auth = "ok";
         promote(ws);
-        send(ws, { type: "paired", proof: hexMac(key, "pair-svc", d), box: Buffer.from(raw.map((b, i) => b ^ ks[i]!)).toString("hex") });
+        const box = Buffer.from(raw.map((b, i) => b ^ ks[i]!)).toString("hex");
+        send(ws, { type: "paired", proof: mac(key, "pair-svc", cfg.port, d.ne, `${d.ns}|${box}`).toString("hex"), box }); // proof covers the box
         return kick();
       }
       default: { // tool reply {id, result|error}: only from the authenticated socket that got the call
@@ -179,7 +180,7 @@ export async function startService(cfg: Cfg) {
   }
   async function runJob(job: Job) {
     const ws = ext!;
-    if (!q.start(job.id)) return;
+    if (!q.start(job.id)) return sweep(); // past its deadline (checked atomically by start): TIMEOUT, never sent
     const c = call(ws, job);
     let j: Job, late = false;
     try { j = q.finish(job.id, await c.result); } catch (e: any) {
@@ -269,6 +270,7 @@ export async function startService(cfg: Cfg) {
       // caller gone (Ctrl-C, killed): a job that has not started must not run for nobody
       const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
       signal?.addEventListener("abort", onAbort);
+      if (signal?.aborted) onAbort(); // caller already gone before we got here
       kick();
       const r = await waitFor(job.id);
       signal?.removeEventListener("abort", onAbort);
@@ -349,6 +351,8 @@ export async function startService(cfg: Cfg) {
     clearInterval(ping); clearInterval(sweeper);
     failPending(null, "service stopped while the job was running"); // read-only -> requeued, side effect -> unverified
     if (working) await new Promise<void>((r) => { idle = r; setTimeout(r, 1000); });
+    // jobs whose callers get SERVICE_STOPPED are cancelled: nobody would read a later result (a crash instead requeues read-only ones)
+    for (const id of waiters.keys()) q.cancel(id, "SERVICE_STOPPED", "service stopped before the job finished");
     for (const [id, ws] of waiters) for (const w of ws) w(new CliError("SERVICE_STOPPED", `Service stopped before job ${id} finished.`, `After \`robber service start\` see \`robber queue show ${id}\`.`, { jobId: id }));
     waiters.clear();
     for (const p of peers) p.close();

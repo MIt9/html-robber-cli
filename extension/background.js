@@ -4,6 +4,7 @@ importScripts('protocol.js');
 
 const VERSION = chrome.runtime.getManifest().version; // equals package.json "version"; bumped together
 let ws = null, connecting = false, pendingCode = null; // code from the popup, kept in memory only until used
+const tools = toolQueue((call) => runTool(call), (sock, r) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(r)); });
 
 const setBadge = (text) => chrome.action.setBadgeText({ text }).catch(() => {});
 
@@ -27,7 +28,6 @@ async function connect() {
   const sock = (ws = new WebSocket(url));
   const st = { version: VERSION, port, nonce: newNonce(), secret: s.robber_secret ?? null, code: pendingCode, ns: null, trusted: false, authed: false, blocked: false };
   let chain = Promise.resolve(); // one message at a time: handlers await crypto and storage
-  let tools = Promise.resolve(); // one tool at a time, even when the service sent the next call after a TIMEOUT
   sock.onopen = () => {
     chrome.storage.local.set({ robber_connected: true, robber_url: url });
     sock.send(JSON.stringify(helloMsg(st, chrome.runtime.id)));
@@ -44,10 +44,11 @@ async function connect() {
       if (fx.badge !== undefined) setBadge(fx.badge);
       if (fx.send) sock.send(JSON.stringify(fx.send));
       if (fx.reload) return chrome.runtime.reload();
-      if (fx.run) tools = tools.then(() => runTool(fx.run)).then((r) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(r)); });
+      if (fx.run) tools.push(sock, fx.run);
     }).catch((e) => console.error('robber bridge:', e));
   };
   sock.onclose = () => {
+    tools.drop(sock); // closed or revoked (unpair closes it): its waiting calls never run
     if (ws !== sock) return; // a replaced socket must not clear the new one's state
     ws = null;
     chrome.storage.local.set({ robber_connected: false });
@@ -57,6 +58,7 @@ async function connect() {
 
 function reconnect() {
   const old = ws; ws = null;
+  if (old) tools.drop(old);
   try { old?.close(); } catch { /* already closed */ }
   connect();
 }

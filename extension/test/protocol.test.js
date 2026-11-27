@@ -103,7 +103,7 @@ describe("pairing", () => {
   test("paired: service proof checked, secret decrypted from the box and stored", async () => {
     const raw = Buffer.from(SECRET, "hex"), ks = Buffer.from(mac(CODE, "pair-key", PORT, NE, NS), "hex");
     const box = Buffer.from(raw.map((b, i) => b ^ ks[i])).toString("hex");
-    const fx = await p.onServerMessage({ type: "paired", proof: mac(CODE, "pair-svc", PORT, NE, NS), box }, st({ code: CODE, ns: NS }));
+    const fx = await p.onServerMessage({ type: "paired", proof: mac(CODE, "pair-svc", PORT, NE, `${NS}|${box}`), box }, st({ code: CODE, ns: NS }));
     expect(fx).toMatchObject({ consumeCode: true, state: { secret: SECRET, trusted: true, authed: true, code: null }, set: { robber_secret: SECRET, robber_auth: "ok" } });
   });
 
@@ -114,7 +114,47 @@ describe("pairing", () => {
     expect(fx.state.trusted).toBeFalsy();
   });
 
+  test("paired with a tampered box (proof made over another box): rejected, no secret stored", async () => {
+    const box = "11".repeat(32), other = "22".repeat(32);
+    for (const proof of [mac(CODE, "pair-svc", PORT, NE, `${NS}|${box}`), mac(CODE, "pair-svc", PORT, NE, NS)]) {
+      const fx = await p.onServerMessage({ type: "paired", proof, box: other }, st({ code: CODE, ns: NS }));
+      expect(fx.set.robber_auth).toBe("bad_service");
+      expect(fx.set.robber_secret).toBeUndefined();
+    }
+  });
+
   test("pairFailed consumes the code", async () => {
     expect(await p.onServerMessage({ type: "pairFailed", reason: "bad_code" }, st({ code: CODE, ns: NS }))).toMatchObject({ consumeCode: true, state: { code: null }, set: { robber_auth: "pair_failed" } });
+  });
+});
+
+describe("tool queue (one tool at a time for the whole worker)", () => {
+  const setup = () => {
+    const ran = [], sent = [], gates = [];
+    const tq = p.toolQueue(async (call) => { ran.push(call.id); await new Promise((r) => gates.push(r)); return { id: call.id, result: true }; }, (sock, r) => sent.push([sock, r.id]));
+    const flush = () => new Promise((r) => setTimeout(r, 5));
+    return { tq, ran, sent, gates, flush };
+  };
+
+  test("calls from different sockets never overlap", async () => {
+    const { tq, ran, sent, gates, flush } = setup();
+    tq.push("A", { id: 1 }); tq.push("B", { id: 2 });
+    await flush();
+    expect(ran).toEqual([1]); // B waits for A's tool even though A is another socket
+    gates.shift()(); await flush();
+    expect(ran).toEqual([1, 2]);
+    gates.shift()(); await flush();
+    expect(sent).toEqual([["A", 1], ["B", 2]]);
+  });
+
+  test("a dropped (closed/revoked) socket's not-yet-started calls never run; a running one is not answered on it", async () => {
+    const { tq, ran, sent, gates, flush } = setup();
+    tq.push("A", { id: 1 }); tq.push("A", { id: 2 }); tq.push("B", { id: 3 });
+    await flush();
+    tq.drop("A");
+    gates.shift()(); await flush();
+    expect(ran).toEqual([1, 3]); // 2 dropped
+    gates.shift()(); await flush();
+    expect(sent).toEqual([["B", 3]]);
   });
 });

@@ -52,10 +52,13 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 - One worker, strictly one job at a time, FIFO; runs only while a paired, authenticated, version-compatible
   extension is connected. The CLI enqueues and waits (synchronous for the caller); per-job timeout → `TIMEOUT`.
   After a `TIMEOUT` the worker waits for the extension's late answer (max 30 s) before the next job; the extension
-  also runs tools one at a time.
+  also runs tools one at a time, across reconnects; calls from a socket that closed or was revoked before their turn
+  are dropped, never run.
 - Deadline per job = created + timeout + 60 s: a job still queued then (also one requeued after an interrupt) is
-  cancelled with `TIMEOUT`. A caller that goes away (Ctrl-C) cancels its job if it has not started.
-  `service stop` answers waiting callers with `SERVICE_STOPPED` (exit 6) and the job id.
+  cancelled with `TIMEOUT`; `queued → running` checks the deadline in the same statement, so an expired job is
+  never sent. A caller that goes away (Ctrl-C) cancels its job if it has not started.
+  `service stop` answers waiting callers with `SERVICE_STOPPED` (exit 6) and the job id and cancels those jobs
+  (code `SERVICE_STOPPED`; a running side-effect job stays `unverified`); only a crash leaves read-only jobs requeued.
 - Interrupted (extension disconnect, service stop or crash): `read` → requeued (at most 2 runs, then `failed`
   `INTERRUPTED`); `write` → `unverified`, never re-sent. A `write` job that times out is `unverified` too.
   After a restart, queued `write` jobs are cancelled `ORPHANED` (their caller is gone).
@@ -70,8 +73,9 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
   Transcript `T(label) = label|port|ne|ns`; all proofs are HMAC-SHA256 over it. The port binds proofs to the
   socket, so a listener on another port cannot relay a real handshake.
 - Pairing: extension sends `pair{proof: HMAC(code, T(pair-ext))}` (code never sent); service checks it, makes a
-  32-byte secret, replies `paired{proof: HMAC(code, T(pair-svc)), box: secret XOR HMAC(code, T(pair-key))}`.
-  The extension checks the proof before storing the secret (`chrome.storage.local` `robber_secret`).
+  32-byte secret, replies `paired{box: secret XOR HMAC(code, T(pair-key)), proof: HMAC(code, T(pair-svc)|box)}`
+  (encrypt-then-MAC: the proof covers the box). The extension checks the proof before decrypting and storing the
+  secret (`chrome.storage.local` `robber_secret`).
 - Later connects: service sends `proof = HMAC(secret, T(svc))` with its hello; the extension verifies it and
   only then answers `auth{proof: HMAC(secret, T(ext))}`; service replies `ready` or `authFailed`. The secret is
   never sent after pairing. One auth/pair attempt per socket.
@@ -82,6 +86,9 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 - `extension reload` goes to the authenticated extension, or else to version-rejected sockets (an old paired
   extension verifies the proof sent with `reject`); otherwise `NOT_CONNECTED`.
 - `robber extension unpair` deletes the secret and drops the socket. Origin pinning stays as an extra layer.
+- Threat model (v1): both ends use 127.0.0.1 only and the port is in every proof. No per-message MAC after auth:
+  tampering would need a MITM inside an established loopback TCP connection (root) or the port the real service
+  holds; macOS has no other network namespaces. Out of scope until a non-loopback transport exists.
 
 ## Tabs
 

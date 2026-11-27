@@ -69,7 +69,8 @@ export class Queue {
   counts() { return Object.fromEntries((this.db.query("SELECT state, COUNT(*) n FROM jobs GROUP BY state").all() as any[]).map((r) => [r.state, r.n])); }
 
   start(id: number) {
-    return !!this.row("UPDATE jobs SET state='running', attempts=attempts+1, started_at=?, finished_at=NULL, code=NULL, error=NULL WHERE id=? AND state='queued' RETURNING *", this.now(), id);
+    const t = this.now(); // deadline checked in the same statement: an expired job is never started
+    return !!this.row("UPDATE jobs SET state='running', attempts=attempts+1, started_at=?, finished_at=NULL, code=NULL, error=NULL WHERE id=? AND state='queued' AND deadline>? RETURNING *", t, id, t);
   }
   finish(id: number, result: unknown) { return this.end(id, "done", { result }); }
   // A side-effect job that timed out may have run: unverified, not failed.
