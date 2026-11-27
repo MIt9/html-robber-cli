@@ -39,8 +39,11 @@ export function normUrl(raw: string) {
   return u!.href;
 }
 const FULL: Opt = { type: "boolean", description: "No truncation: whole main text, all elements and links" };
+const SNAP_FLAG: Opt = { type: "boolean", description: "Return the full snapshot instead of a diff" };
+const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
 
 const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], omitted?}";
+const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; or full snapshot with --snap; STALE_REF (exit 5) on expired id";
 
 export const COMMANDS: Record<string, Cmd> = {
   open: {
@@ -60,6 +63,30 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "none", output: `${SNAP_OUT}; NO_TAB when the tab was closed or nothing was opened yet`,
     examples: ["robber snap", "robber snap --full"],
     run: ({ opts }) => tool("snap", { full: !!opts.full }),
+  },
+  follow: {
+    description: "Follow a link from the latest snapshot by its id and return what changed",
+    args: [EL_ARG],
+    options: { snap: SNAP_FLAG },
+    sideEffect: "nav", output: DIFF_OUT,
+    examples: ["robber follow e3", "robber follow e3 --snap"],
+    run: ({ args, opts }) => tool("follow", { id: args[0]!, snap: !!opts.snap }),
+  },
+  click: {
+    description: "Click an interactive element from the latest snapshot by its id and return what changed",
+    args: [EL_ARG],
+    options: { snap: SNAP_FLAG },
+    sideEffect: "confirm", output: DIFF_OUT,
+    examples: ["robber click e2", "robber click e2 --snap"],
+    run: ({ args, opts }) => tool("click", { id: args[0]!, snap: !!opts.snap }),
+  },
+  fill: {
+    description: "Set an input, textarea, select or contenteditable value by its snapshot id and fire input/change events",
+    args: [EL_ARG, { name: "text", description: "Value or option text/value to set", required: true }],
+    options: { snap: SNAP_FLAG },
+    sideEffect: "none", output: DIFF_OUT,
+    examples: ['robber fill e1 "alice@example.com"', 'robber fill e1 "hello" --snap'],
+    run: ({ args, opts }) => tool("fill", { id: args[0]!, text: args[1]!, snap: !!opts.snap }),
   },
   "service start": {
     description: "Start the local service in the background (no-op if already running)",

@@ -1,6 +1,6 @@
 // robber bridge: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
 // Handshake, pairing and the "run nothing for an unproven service" gate live in protocol.js (unit-tested).
-importScripts('protocol.js', 'snapshot.js');
+importScripts('protocol.js', 'snapshot.js', 'actions.js');
 
 const VERSION = chrome.runtime.getManifest().version; // equals package.json "version"; bumped together
 let ws = null, connecting = false, pendingCode = null; // code from the popup, kept in memory only until used
@@ -62,15 +62,101 @@ function loaded(tabId, ms = 30000) {
   return { promise, cancel };
 }
 
-async function snapTab(tabId, full) {
+const lastSnap = new Map();
+const saveSnap = (tabId, snap) => {
+  lastSnap.set(tabId, snap);
+  chrome.storage.session?.set?.({ [`robber_snap_${tabId}`]: snap }).catch?.(() => {});
+};
+const loadSnap = async (tabId) => {
+  if (lastSnap.has(tabId)) return lastSnap.get(tabId);
+  const k = `robber_snap_${tabId}`;
+  const s = await chrome.storage.session?.get?.(k).catch?.(() => null);
+  return s?.[k] ?? null;
+};
+
+async function snapTab(tabId, full, preserveIds = false) {
   let r;
-  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full }] }); } catch (e) {
+  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full, preserveIds: !!preserveIds }] }); } catch (e) {
     if (!await chrome.tabs.get(tabId).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
     throw toolError('CANNOT_ACCESS', `cannot read this page: ${e?.message ?? e}`);
   }
   if (!r || r.result == null) throw toolError('CANNOT_ACCESS', 'the snapshot script returned nothing (page still loading or blocked)');
   if (r.result.error) throw toolError('CANNOT_ACCESS', `cannot read this page: ${r.result.error}`);
+  saveSnap(tabId, r.result);
   return r.result;
+}
+
+// Waits briefly to see if an action starts a full navigation; if it does, waits for 'complete'.
+// SPA pushState/hash changes emit info.url without status:'loading' and must settle quickly, not wait maxMs.
+function waitMaybeNav(tabId, settleMs = 300, maxMs = 20000) {
+  let cancel;
+  const promise = new Promise((resolve) => {
+    let loading = false, done = false;
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      clearTimeout(maxT);
+      chrome.tabs.onUpdated.removeListener(on);
+      chrome.tabs.onRemoved?.removeListener(onRemoved);
+      resolve(res);
+    };
+    const on = (id, info) => {
+      if (id !== tabId) return;
+      if (info.status === 'loading') { loading = true; clearTimeout(t); }
+      else if (info.status === 'complete' && loading) finish({ navigated: true, closed: false });
+    };
+    const onRemoved = (id) => { if (id === tabId) finish({ navigated: loading, closed: true }); };
+    const t = setTimeout(() => { if (!loading) finish({ navigated: false, closed: false }); }, settleMs);
+    const maxT = setTimeout(() => finish({ navigated: loading, closed: false }), maxMs);
+    chrome.tabs.onUpdated.addListener(on);
+    chrome.tabs.onRemoved?.addListener(onRemoved);
+    cancel = () => finish({ navigated: false, closed: false });
+  });
+  return { promise, cancel };
+}
+
+async function runAction(action, args) {
+  const tab = await robberTab();
+  const before = await loadSnap(tab.id);
+  const settleMs = action === 'follow' ? 2000 : action === 'fill' ? 150 : 400;
+  const maxMs = action === 'follow' ? 25000 : 15000;
+  const nav = waitMaybeNav(tab.id, settleMs, maxMs);
+  const payload = { action, id: args.id, ...(action === 'fill' && { text: args.text }) };
+  let r;
+  try {
+    [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: actPage, args: [payload] });
+  } catch (e) {
+    nav.cancel();
+    if (!await chrome.tabs.get(tab.id).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+    throw toolError('CANNOT_ACCESS', `cannot act on this page: ${e?.message ?? e}`);
+  }
+  if (!r || r.result == null) {
+    nav.cancel();
+    throw toolError('CANNOT_ACCESS', 'the action script returned nothing');
+  }
+  if (r.result.error) {
+    nav.cancel();
+    throw toolError(r.result.code || 'CANNOT_ACT', r.result.error);
+  }
+  const navRes = await nav.promise;
+  if (navRes.closed) throw toolError('NO_TAB', 'the robber tab was closed');
+  if (navRes.navigated) await new Promise((res) => setTimeout(res, 400));
+
+  const wantSnap = !!args.snap;
+  const after = await snapTab(tab.id, wantSnap, !wantSnap);
+  if (wantSnap) return after;
+
+  let meta = { validation: [], requests: [] };
+  try {
+    const [m] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: afterActPage,
+      args: [{ perfBefore: navRes.navigated ? 0 : (r.result.perfBefore ?? 0) }],
+    });
+    if (m?.result) meta = m.result;
+  } catch { /* best-effort meta */ }
+  return diffSnapshots(before, after, meta);
 }
 
 const TOOLS = {
@@ -96,6 +182,9 @@ const TOOLS = {
     return snapTab(tab.id, full);
   },
   snap: async ({ full }) => snapTab((await robberTab()).id, full),
+  follow: async (args) => runAction('follow', args),
+  click: async (args) => runAction('click', args),
+  fill: async (args) => runAction('fill', args),
 };
 
 async function runTool({ id, tool, args }) {

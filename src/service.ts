@@ -49,6 +49,9 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   ping: { kind: "read", timeout: 10_000 },
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
   snap: { kind: "read", timeout: 20_000 },
+  follow: { kind: "read", timeout: 60_000 },
+  click: { kind: "write", timeout: 30_000 },
+  fill: { kind: "read", timeout: 20_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
 const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
@@ -56,6 +59,8 @@ const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(proc
 const EXT_CODES: Record<string, string> = {
   NO_TAB: "Run `robber open <url>` first (or `robber open <url> --tab active` to use the tab you are on).",
   CANNOT_ACCESS: "robber reads only http(s) pages (not chrome:// or the Web Store); wait for the page to load and run `robber snap` again.",
+  STALE_REF: "Run `robber snap` to get fresh element ids.",
+  CANNOT_ACT: "Check the element id and state with `robber snap`.",
 };
 // Commands wait this long for the extension to (re)connect and authenticate before NOT_CONNECTED; env only for tests.
 const EXT_WAIT_MS = process.env.ROBBER_EXT_WAIT_MS ? Number(process.env.ROBBER_EXT_WAIT_MS) : 10_000;

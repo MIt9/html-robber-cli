@@ -245,21 +245,34 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     }
 
     // ---- ids e1.. in document order; plain links go to `links` (deduped by href) ----
+    const preserveIds = !!opts.preserveIds;
+    const prevIdOf = preserveIds && win.__robberRefs ? new Map([...win.__robberRefs].map(([id, el]) => [el, id])) : null;
+    const usedIds = new Set();
+    let n = preserveIds ? (win.__robberNextId || 0) : 0;
+    if (prevIdOf) for (const id of prevIdOf.values()) { const m = /^e(\d+)$/.exec(id); if (m) n = Math.max(n, Number(m[1])); }
+    const allocId = (el) => {
+      const prev = prevIdOf?.get(el);
+      if (prev && !usedIds.has(prev)) { usedIds.add(prev); return prev; }
+      let id;
+      do { id = `e${++n}`; } while (usedIds.has(id));
+      usedIds.add(id);
+      return id;
+    };
     const refs = new Map(), elements = [], links = [], seenHref = new Set();
-    let n = 0, linksTotal = 0, elementsTotal = 0;
+    let linksTotal = 0, elementsTotal = 0;
     for (const f of found) {
       const { el, role, name, href } = f, t = tag(el);
       if (href) {
         if (seenHref.has(href)) continue;
         seenHref.add(href);
         if (++linksTotal > MAX_LINKS && !full) continue;
-        const id = `e${++n}`;
+        const id = allocId(el);
         refs.set(id, el);
         links.push({ id, text: clean(name, NAME_MAX), href: redactUrl(href), locators: locatorsOf(el, role, name, f.scope) });
         continue;
       }
       if (++elementsTotal > MAX_ELEMENTS && !full) continue;
-      const id = `e${++n}`;
+      const id = allocId(el);
       refs.set(id, el);
       const e = { id, role, name: clean(name, NAME_MAX) };
       const type = t === 'INPUT' ? (el.type || 'text').toLowerCase() : t === 'BUTTON' ? (attr(el, 'type') || 'submit').toLowerCase() : undefined;
@@ -273,6 +286,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       elements.push(e);
     }
     win.__robberRefs = refs; // id -> node for the latest snapshot (actions, ticket 04)
+    win.__robberNextId = n;
 
     const idOf = new Map([...refs].map(([id, el]) => [el, id]));
     const formsOut = forms.map((f, i) => {

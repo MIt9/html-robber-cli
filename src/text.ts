@@ -74,6 +74,32 @@ VIEWS.snap = (s) => [
 ].join("\n");
 VIEWS.open = VIEWS.snap;
 
+const fmtVal = (v: any) => (v === undefined ? "" : typeof v === "boolean" ? (v ? "[x]" : "[ ]") : cut(String(v), 40));
+const fmtDiff = (d: any): string => {
+  if (Array.isArray(d?.elements) && Array.isArray(d?.links)) return VIEWS.snap!(d);
+  const out: string[] = [
+    d.urlChanged ? `${d.urlChanged.from} -> ${d.urlChanged.to}` : d.url || "(no url)",
+    ...(d.titleChanged ? [`Title: ${d.titleChanged.from} -> ${d.titleChanged.to}`] : []),
+  ];
+  const elLine = (e: any) => `  ${e.id} ${e.role} ${JSON.stringify(e.name)}${e.type ? ` ${e.type}` : ""}${e.value ? ` = ${cut(e.value, 40)}` : ""}`;
+  if (d.appeared?.length) out.push("", "Appeared:", ...d.appeared.map(elLine));
+  if (d.disappeared?.length) out.push("", "Disappeared:", ...d.disappeared.map(elLine));
+  if (d.changed?.length) out.push("", "Changed:", ...d.changed.map((c: any) => {
+    const keys = Object.keys(c.to || {});
+    const delta = keys.map((k) => `${k}: ${fmtVal(c.from?.[k])} -> ${fmtVal(c.to?.[k])}`).join(", ");
+    return `  ${c.id} ${c.role} ${JSON.stringify(c.name)} (${delta})`;
+  }));
+  if (d.validation?.length) out.push("", "Validation:", ...d.validation.map((v: any) => `  ${v.id ? v.id + " " : ""}${v.name ? v.name + ": " : ""}${v.message}`));
+  if (d.requests?.length) out.push("", `Requests (${d.requests.length}):`, ...d.requests.map((r: any) => `  ${r.type} ${cut(r.url, 90)} (${r.durationMs}ms)`));
+  if (!d.urlChanged && !d.titleChanged && !d.appeared?.length && !d.disappeared?.length && !d.changed?.length && !d.validation?.length && !d.requests?.length) {
+    out.push("(no visible changes)");
+  }
+  return out.join("\n");
+};
+VIEWS.follow = fmtDiff;
+VIEWS.click = fmtDiff;
+VIEWS.fill = fmtDiff;
+
 // Only line feeds produced by the renderer are allowed to reach a terminal.
 const terminalSafe = (s: string) => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
 export const renderText = (key: string, v: unknown) => terminalSafe(VIEWS[key] ? VIEWS[key]!(v) : lines(v).join("\n"));

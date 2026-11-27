@@ -22,9 +22,9 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
-| `follow <id>` | | diff (new url + changes) | nav | v1 | planned |
-| `click <id>` | `--confirm` | diff, or preview if flagged | confirm | v1 | planned |
-| `fill <id> <text>` | | diff (value, validation messages) | none (no submit) | v1 | planned |
+| `follow <id>` | | diff (new url + changes) | nav | v1 | implemented |
+| `click <id>` | `--snap` (planned: `--confirm`) | diff | confirm | v1 | implemented |
+| `fill <id> <text>` | | diff (value, validation messages) | none (no submit) | v1 | implemented |
 | `form fill <formId>` | `--data '<json>'`, `--confirm` | without confirm: mapping plan + unmatched keys; with: diff | confirm | v1 | planned |
 | `upload <id> <path...>` | `--debugger`, `--confirm` | diff (files attached) | confirm | v1 | planned |
 | `submit <id>` | `--confirm` | preview, or diff incl. triggered requests | confirm | v1 | planned |

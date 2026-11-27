@@ -1,0 +1,220 @@
+// Self-contained action & diff helpers. actPage and afterActPage are injected via executeScript,
+// so neither may reference module-level bindings outside its own body.
+function actPage(opts = {}, win = window) {
+  try {
+    const refs = win.__robberRefs;
+    const id = String(opts.id ?? '');
+    if (!refs || typeof refs.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+    const el = refs.get(id);
+    if (!el || !el.isConnected) return { error: el ? `Element ${id} is no longer on the page.` : `Element ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
+
+    const doc = el.ownerDocument || win.document;
+    const tag = (n) => (n.tagName || '').toUpperCase();
+    const isDisabled = (n) => Boolean(n.disabled || n.closest?.('fieldset[disabled]') || n.getAttribute?.('aria-disabled') === 'true');
+    const perfBefore = win.performance?.getEntriesByType ? win.performance.getEntriesByType('resource').length : 0;
+    const urlBefore = win.location?.href ?? '';
+
+    if (opts.action === 'follow') {
+      const link = tag(el) === 'A' || tag(el) === 'AREA' ? el : el.closest?.('a[href], area[href]');
+      const raw = link?.getAttribute?.('href');
+      const href = link?.href || '';
+      if (!link || raw == null || !/^https?:\/\//i.test(href)) return { error: `Element ${id} is not an http(s) link.`, code: 'CANNOT_ACT' };
+      if (isDisabled(el) || isDisabled(link)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
+      el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+      el.click();
+      return { ok: true, href, perfBefore, urlBefore };
+    }
+
+    if (opts.action === 'click') {
+      if (isDisabled(el)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
+      el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+      el.click();
+      return { ok: true, perfBefore, urlBefore };
+    }
+
+    if (opts.action === 'fill') {
+      const t = tag(el);
+      const text = String(opts.text ?? '');
+      if (isDisabled(el)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
+      if (el.readOnly) return { error: `Element ${id} is read-only.`, code: 'CANNOT_ACT' };
+      const ce = el.getAttribute?.('contenteditable')?.toLowerCase();
+      const isCe = ce === '' || ce === 'true' || ce === 'plaintext-only';
+      const nonFillInput = new Set(['hidden', 'file', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio']);
+      const strictTypedInput = new Set(['number', 'date', 'datetime-local', 'month', 'week', 'time', 'color', 'range']);
+
+      if (t === 'INPUT') {
+        const ty = (el.type || 'text').toLowerCase();
+        if (nonFillInput.has(ty)) return { error: `Cannot fill input of type ${ty}.`, code: 'CANNOT_ACT' };
+        el.focus?.();
+        const set = Object.getOwnPropertyDescriptor(win.HTMLInputElement?.prototype || {}, 'value')?.set;
+        if (set) set.call(el, text); else el.value = text;
+        if (strictTypedInput.has(ty) && text !== '' && el.value === '') {
+          return { error: `Value rejected by ${ty} input ${id}.`, code: 'CANNOT_ACT' };
+        }
+      } else if (t === 'TEXTAREA') {
+        el.focus?.();
+        const set = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
+        if (set) set.call(el, text); else el.value = text;
+      } else if (t === 'SELECT') {
+        el.focus?.();
+        const opt = [...el.options].find((o) => o.value === text || o.textContent?.trim() === text);
+        if (!opt) return { error: `No option matching ${JSON.stringify(text)} in ${id}.`, code: 'CANNOT_ACT' };
+        el.value = opt.value;
+      } else if (isCe) {
+        el.focus?.();
+        let inserted = false;
+        try {
+          if (typeof doc.execCommand === 'function') {
+            doc.execCommand('selectAll', false);
+            inserted = !!doc.execCommand('insertText', false, text);
+          }
+        } catch { inserted = false; }
+        if (!inserted) el.textContent = text;
+      } else {
+        return { error: `Element ${id} (${t.toLowerCase()}) cannot be filled.`, code: 'CANNOT_ACT' };
+      }
+
+      const EventCtor = win.Event || Event;
+      el.dispatchEvent(new EventCtor('input', { bubbles: true }));
+      el.dispatchEvent(new EventCtor('change', { bubbles: true }));
+      return { ok: true, perfBefore, urlBefore };
+    }
+
+    return { error: `Unknown action: ${opts.action}`, code: 'CANNOT_ACT' };
+  } catch (e) {
+    return { error: String(e?.message ?? e), code: 'CANNOT_ACT' };
+  }
+}
+
+function afterActPage(opts = {}, win = window) {
+  try {
+    const nat = (proto, name) => {
+      for (let p = proto; p; p = Object.getPrototypeOf(p)) {
+        const d = Object.getOwnPropertyDescriptor(p, name);
+        if (d?.get) return (o) => d.get.call(o);
+        if (typeof d?.value === 'function') return (o, ...a) => d.value.apply(o, a);
+      }
+      return null;
+    };
+    const doc = win.document;
+    const docProto = Object.getPrototypeOf(doc);
+    const qsa = nat(win.Document?.prototype, 'querySelectorAll') || nat(docProto, 'querySelectorAll') || ((d, s) => d.querySelectorAll(s));
+    const byId = nat(win.Document?.prototype, 'getElementById') || nat(docProto, 'getElementById') || ((d, id) => d.getElementById(id));
+    const attr = nat(win.Element?.prototype, 'getAttribute') || ((el, k) => el.getAttribute(k));
+    const textOf = nat(win.Element?.prototype, 'textContent') || ((n) => n.textContent);
+
+    const CTRL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+    const clean = (s, max = 200) => String(s ?? '').replace(CTRL, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+    // Exact same rules as snapshot.js
+    const SECRET_KEY = /token|code|state|session|sid|sig|key|auth|pass|pwd|otp|jwt|secret|ticket|nonce|saml/i;
+    const JWT = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/;
+    const maskParams = (sp) => { let hit = false; for (const [k, v] of [...sp]) if (SECRET_KEY.test(k) || JWT.test(v)) { sp.set(k, '***'); hit = true; } return hit; };
+    const redactUrl = (u) => {
+      let x;
+      try { x = new URL(String(u)); } catch { return '[invalid URL]'; }
+      if (x.password) x.password = '***';
+      const sp = new URLSearchParams(x.search);
+      if (maskParams(sp)) x.search = sp.toString();
+      const h = x.hash.slice(1);
+      if (JWT.test(h)) x.hash = '***';
+      else if (h.includes('=')) { const hp = new URLSearchParams(h); if (maskParams(hp)) x.hash = hp.toString(); }
+      return clean(x.href, 500);
+    };
+
+    const SECRET_FIELD = /(^|[^a-z])(pass(word|phrase)?|pwd|pin|cvv|cvc|csc|cc[-_]?(num|number|csc|cvv|cvc|exp)|card[-_]?(num|number)|credit[-_]?card|secret|token|api[-_]?key|auth|session|csrf|xsrf|pan)([^a-z]|$)|creditcard|apikey/i;
+    const isSecretField = (el) => {
+      const ty = String(el.type || '').toLowerCase();
+      if (ty === 'password' || ty === 'hidden') return true;
+      const ac = String(attr(el, 'autocomplete') || '').toLowerCase();
+      if (/(^|\s)(current-password|new-password|one-time-code|cc-)/.test(ac)) return true;
+      const label = [attr(el, 'name'), attr(el, 'id'), attr(el, 'aria-label')].filter(Boolean).join(' ');
+      return SECRET_FIELD.test(label);
+    };
+
+    const refs = win.__robberRefs;
+    const idOf = new Map();
+    if (refs && typeof refs.entries === 'function') for (const [id, el] of refs.entries()) idOf.set(el, id);
+
+    const validation = [];
+    const seenMsg = new Set();
+    const pushVal = (entry) => {
+      const k = `${entry.id ?? ''}:${entry.message}`;
+      if (!entry.message || seenMsg.has(k) || validation.length >= 20) return;
+      seenMsg.add(k);
+      validation.push(entry);
+    };
+
+    for (const el of qsa(doc, 'input, textarea, select')) {
+      if (isSecretField(el)) continue;
+      const msg = clean(el.validationMessage, 200);
+      if (msg) pushVal({ ...(idOf.has(el) && { id: idOf.get(el) }), name: clean(attr(el, 'aria-label') || attr(el, 'name') || attr(el, 'id') || '', 80) || undefined, message: msg });
+      if (attr(el, 'aria-invalid') === 'true') {
+        const errId = attr(el, 'aria-errormessage');
+        const errEl = errId ? byId(doc, errId) : null;
+        const em = clean(errEl ? textOf(errEl) : '', 200);
+        if (em) pushVal({ ...(idOf.has(el) && { id: idOf.get(el) }), message: em });
+      }
+    }
+    for (const alert of qsa(doc, '[role="alert"]')) {
+      const msg = clean(textOf(alert), 200);
+      if (msg) pushVal({ message: msg });
+    }
+
+    const from = Number(opts.perfBefore) || 0;
+    const entries = win.performance?.getEntriesByType ? win.performance.getEntriesByType('resource').slice(from) : [];
+    const requests = [];
+    for (const e of entries) {
+      if (!e?.name || /^data:|^blob:|^chrome-extension:/i.test(e.name)) continue;
+      requests.push({ url: redactUrl(e.name), type: clean(e.initiatorType || 'other', 20), durationMs: Math.max(0, Math.round(e.duration || 0)) });
+      if (requests.length >= 30) break;
+    }
+
+    return { validation, requests };
+  } catch {
+    return { validation: [], requests: [] };
+  }
+}
+
+function diffSnapshots(before, after, meta = {}) {
+  const out = { url: after.url };
+  if (before && before.url !== after.url) out.urlChanged = { from: before.url, to: after.url };
+  if (before && before.title !== after.title) out.titleChanged = { from: before.title, to: after.title };
+
+  const keyOf = (e) => (e.locators && e.locators[0]) || `${e.role ?? ''}|${e.name ?? ''}|${e.type ?? ''}`;
+  const indexList = (list = []) => {
+    const counts = new Map();
+    const map = new Map();
+    for (const item of list) {
+      const base = keyOf(item);
+      const n = (counts.get(base) ?? 0) + 1;
+      counts.set(base, n);
+      map.set(`${base}#${n}`, item);
+    }
+    return map;
+  };
+
+  const prev = indexList(before?.elements || []);
+  const next = indexList(after?.elements || []);
+  const appeared = [], disappeared = [], changed = [];
+
+  for (const [k, b] of prev) if (!next.has(k)) disappeared.push(b);
+  for (const [k, a] of next) {
+    const b = prev.get(k);
+    if (!b) { appeared.push(a); continue; }
+    const from = {}, to = {};
+    for (const field of ['value', 'checked', 'disabled', 'files']) {
+      if (b[field] !== a[field]) { from[field] = b[field]; to[field] = a[field]; }
+    }
+    if (Object.keys(to).length) changed.push({ id: a.id, role: a.role, name: a.name, from, to });
+  }
+
+  out.appeared = appeared;
+  out.disappeared = disappeared;
+  out.changed = changed;
+  out.validation = Array.isArray(meta.validation) ? meta.validation : [];
+  out.requests = Array.isArray(meta.requests) ? meta.requests : [];
+  return out;
+}
+
+if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots };
