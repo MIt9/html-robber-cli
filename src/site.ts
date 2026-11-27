@@ -106,7 +106,8 @@ export function enrichSiteSnapshot(stateDir: string, snapshot: any): void {
   const key = url;
   const old = site.pages.find(page => page.url === key);
   if (old) {
-    next.forms = cap([...old.forms, ...forms].filter((form, i, all) => all.findIndex(x => JSON.stringify(x) === JSON.stringify(form)) === i), 100);
+    // Form ids are unique within one snapshot; across snapshots keep the newest entry per id.
+    next.forms = cap([...forms, ...old.forms].filter((form, i, all) => all.findIndex(x => (x.id && x.id === form.id) || JSON.stringify(x) === JSON.stringify(form)) === i), 100);
     next.locators = cap([...old.locators, ...locators].filter((loc, i, all) => all.findIndex(x => x.id === loc.id && x.role === loc.role) === i), 500);
     next.embedded = cap(unique([...old.embedded, ...embedded]), 100);
   }

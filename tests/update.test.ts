@@ -8,7 +8,7 @@ import { cli, ROOT, tmpDir } from "./helpers";
 test("update --check reports that no update feed is configured", async () => {
   const result = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: "" });
   expect(result.code).toBe(0);
-  expect(result.json).toMatchObject({ configured: false, currentVersion: "0.4.1", updateAvailable: false });
+  expect(result.json).toMatchObject({ configured: false, currentVersion: "0.4.2", updateAvailable: false });
 });
 
 test("update without a configured feed fails closed", async () => {
@@ -21,14 +21,14 @@ test("update without a configured feed fails closed", async () => {
 test("update --check compares the local version against a configured release manifest", async () => {
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
-    fetch: () => Response.json({ version: "0.4.2", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) }),
+    fetch: () => Response.json({ version: "0.4.3", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) }),
   });
   try {
     const result = await cli(["update", "--check"], {
       ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: `http://127.0.0.1:${server.port}/latest.json`,
     });
     expect(result.code).toBe(0);
-    expect(result.json).toMatchObject({ configured: true, currentVersion: "0.4.1", latestVersion: "0.4.2", updateAvailable: true });
+    expect(result.json).toMatchObject({ configured: true, currentVersion: "0.4.2", latestVersion: "0.4.3", updateAvailable: true });
     expect(JSON.stringify(result.json)).not.toContain("/robber.tar.gz");
   } finally { server.stop(true); }
 });

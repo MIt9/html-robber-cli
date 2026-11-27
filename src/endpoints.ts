@@ -5,12 +5,14 @@ const unique = <T>(values: T[]) => [...new Set(values)].sort();
 
 /** Replace variable path segments with stable placeholders. */
 export function templatePath(path: string): string {
-  return path.split("?")[0]!.replace(/\/+$/, "").split("/").map(segment => {
+  return path.split("?")[0]!.replace(/\/+$/, "").split("/").map(raw => {
+    // Numeric account ids embedded in a segment (e.g. user=user_id:42) are identifiers too.
+    const segment = raw.replace(/\b(user_?id|userid|uid|user|account_?id|customer_?id|profile_?id)([:=/-])([0-9]{4,})\b/gi, "$1$2{id}");
     if (/^\d+$/.test(segment)) return "{id}";
     if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(segment)) return "{uuid}";
     if (/^\d{4}-\d{2}-\d{2}$/.test(segment)) return "{date}";
     if (/^[\da-f]{16,}$/i.test(segment)) return "{hash}";
-    if (segment.length >= 20 && /^[a-z\d]+$/i.test(segment) && /[a-z]/i.test(segment) && /\d/.test(segment)) return "{token}";
+    if (segment.length >= 20 && /^[\w-]+$/i.test(segment) && /[a-z]/i.test(segment) && /\d/.test(segment)) return "{token}";
     return segment;
   }).join("/") || "/";
 }

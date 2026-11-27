@@ -57,6 +57,20 @@ test("open and snap enrich a deduplicated site map without storing page secrets 
   } finally { await svc.stop(); }
 });
 
+test("site map keeps one form per snapshot id with the newest fields", async () => {
+  const svc = await startSvc();
+  const first = { url: "https://shop.example.test/search", title: "Search", forms: [{ id: "f1", action: "https://shop.example.test/search", method: "get", fields: ["e1"] }], elements: [], embedded: [] };
+  const second = { ...first, forms: [{ id: "f1", action: "https://shop.example.test/search", method: "get", fields: ["e2", "e3"] }] };
+  try {
+    await pairedExt(svc, { tools: { open: () => first, snap: () => second } });
+    await svc.run("open", "https://shop.example.test/search");
+    await svc.run("snap");
+    const forms = (await svc.run("site", "show", "shop.example.test")).json.pages[0].forms;
+    expect(forms).toHaveLength(1);
+    expect(forms[0]).toMatchObject({ id: "f1", fields: ["e2", "e3"] });
+  } finally { await svc.stop(); }
+});
+
 test("net show enriches per-host endpoints once per recording and site clear is isolated", async () => {
   const svc = await startSvc();
   const record = { method: "GET", url: "https://api.example.test/users/17?sessionToken=private-query", status: 200, responseBody: '{"token":"private-response"}' };
