@@ -45,7 +45,7 @@ const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effec
 const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
 const SUBMIT_ARG: Arg = { name: "id", description: "Form id (f1) or element id inside a form (e.g. e1)", required: true };
 
-const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], omitted?}";
+const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], embedded:[{name, bytes}], omitted?}";
 const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; {preview:true, ...} when flagged without --confirm; or full snapshot with --snap; STALE_REF (exit 5)";
 
 export const COMMANDS: Record<string, Cmd> = {
@@ -66,6 +66,40 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "none", output: `${SNAP_OUT}; NO_TAB when the tab was closed or nothing was opened yet`,
     examples: ["robber snap", "robber snap --full"],
     run: ({ opts }) => tool("snap", { full: !!opts.full }),
+  },
+  data: {
+    description: "List or return JSON data embedded in robber's current page",
+    args: [{ name: "name", description: "Embedded data block name from `robber snap`" }],
+    options: { "max-bytes": { type: "string", description: "Maximum JSON bytes returned (default 65536)" } },
+    sideEffect: "none", output: "{embedded:[{name,bytes}]} or {name,bytes,data,truncated}; NO_TAB",
+    examples: ["robber data", "robber data __NEXT_DATA__", "robber data __NEXT_DATA__ --max-bytes 20000"],
+    run: ({ args, opts }) => {
+      const maxBytes = opts["max-bytes"] === undefined ? 65536 : Number(opts["max-bytes"]);
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 40 || maxBytes > 10_000_000) usage("--max-bytes must be an integer 40..10000000");
+      return tool("data", { name: args[0], maxBytes });
+    },
+  },
+  wait: {
+    description: "Wait until one or more conditions hold on robber's current tab",
+    options: {
+      url: { type: "string", description: "Wait until tab URL matches glob pattern" },
+      text: { type: "string", description: "Wait until visible page text contains substring" },
+      el: { type: "string", description: "Wait until element id exists and is connected" },
+      "net-idle": { type: "boolean", description: "Wait until page finishes loading and resource requests settle" },
+      timeout: { type: "string", description: "Timeout in ms (100..595000, default 15000)" },
+    },
+    sideEffect: "none", output: "{ok:true, matched, elapsedMs, url}; TIMEOUT on expiry with last observed state",
+    examples: ['robber wait --url "*/dashboard" --net-idle', 'robber wait --text "Order confirmed" --timeout 5000'],
+    run: ({ opts }) => {
+      const url = typeof opts.url === "string" ? opts.url : undefined;
+      const text = typeof opts.text === "string" ? opts.text : undefined;
+      const el = typeof opts.el === "string" ? opts.el : undefined;
+      const netIdle = !!opts["net-idle"];
+      if (!url && !text && !el && !netIdle) usage("Specify at least one condition (--url, --text, --el, or --net-idle)");
+      const timeoutMs = opts.timeout !== undefined ? Number(opts.timeout) : 15000;
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 595_000) usage("--timeout must be an integer 100..595000 ms");
+      return rpc("call", { tool: "wait", args: { ...(url && { url }), ...(text && { text }), ...(el && { el }), ...(netIdle && { netIdle }), timeoutMs }, timeoutMs }, live(loadCfg()));
+    },
   },
   find: {
     description: "Rank snapshot elements matching an intent via local Laya (or text fallback); returns top-3 or top-10 if low confidence",

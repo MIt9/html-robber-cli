@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { runInNewContext as runVm } from 'node:vm';
+
+function runInNewContext(source, context) {
+  const event = () => ({ listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} });
+  context.chrome.webRequest ??= { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  context.chrome.tabs ??= {};
+  context.chrome.tabs.onRemoved ??= event();
+  return runVm(source, context);
+}
 
 function setup(overrides = {}, state = {}) {
   const updates = [], removed = [];
@@ -10,18 +18,147 @@ function setup(overrides = {}, state = {}) {
     storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} }, session: { get: async (key) => ({ [key]: state[key] }), set: async (v) => Object.assign(state, v), remove: async (key) => { delete state[key]; } } },
     tabs: { query: async () => [tab], get: async () => tab, create: async () => tab, update: async (...a) => updates.push(a), remove: async (id) => removed.push(id), group: async () => 3, onUpdated: { addListener() {}, removeListener() {} }, ...overrides },
     tabGroups: { get: async () => null, query: async () => [], update: async () => {} },
-    scripting: { executeScript: async () => [{ result: { title: 'existing' } }] },
+    scripting: overrides.scripting ?? { executeScript: async () => [{ result: { title: 'existing' } }] },
   };
   const source = readFileSync(new URL('../background.js', import.meta.url), 'utf8').split("chrome.alarms.create(")[0];
-  const api = runInNewContext(source + '\n({ tools: TOOLS, groupTab })', { chrome, importScripts() {}, toolQueue: () => ({}), snapshotPage() {}, setTimeout, clearTimeout, URL });
+  const api = runInNewContext(source + '\n({ tools: TOOLS, groupTab })', { chrome, importScripts() {}, toolQueue: () => ({}), snapshotPage() {}, readPageGlobals() {}, detectBlocker() {}, checkWaitPage() {}, setTimeout, clearTimeout, URL, TextEncoder });
   return { ...api, state, updates, removed, chrome };
 }
 
 test('active tab is attached without navigation', async () => {
   const x = setup();
-  expect(await x.tools.open({ url: 'https://different.test/', tab: 'active' })).toEqual({ title: 'existing' });
+  expect(await x.tools.open({ url: 'https://different.test/', tab: 'active' })).toEqual({ title: 'existing', embedded: [] });
   expect(x.updates).toEqual([]);
   expect(x.state.robber_tabId).toBe(7);
+});
+
+test('data-only tool returns the selected block without building a snapshot', async () => {
+  const x = setup({ scripting: { executeScript: async () => [{ result: { data: { note: 'x'.repeat(200) }, embedded: [{ name: '__NEXT_DATA__', bytes: 211 }] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const result = await x.tools.data({ name: '__NEXT_DATA__', maxBytes: 50 });
+  expect(result.name).toBe('__NEXT_DATA__');
+  expect(result.bytes).toBeUndefined();
+  expect(result.data.note).toBe('x'.repeat(200));
+});
+
+test('snap and data include globals already installed in the page MAIN world', async () => {
+  const globals = [{ name: '__NUXT__', bytes: 24, data: { data: [{ sku: 'N1' }] } }, { name: '__APOLLO_STATE__', bytes: 26, data: { ROOT_QUERY: { sku: 'A1' } } }];
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => world === 'MAIN'
+    ? [{ result: args[0].name ? globals.find((block) => block.name === args[0].name) : globals.map(({ name, bytes }) => ({ name, bytes })) }]
+    : [{ result: { title: 'page', embedded: [], dataError: `no embedded data block named ${args[0]?.dataName}` } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  expect((await x.tools.snap({})).embedded).toEqual(globals.map(({ name, bytes }) => ({ name, bytes })));
+  expect((await x.tools.data({ name: '__NUXT__' })).data).toEqual({ data: [{ sku: 'N1' }] });
+});
+
+test('MAIN-world payload size is recomputed in the background and oversized data is rejected', async () => {
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => world === 'MAIN'
+    ? [{ result: { name: '__NUXT__', bytes: 1, data: { large: 'x'.repeat(1_000_001) } } }]
+    : [{ result: { dataError: 'no embedded data block named __NUXT__', embedded: [] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await expect(x.tools.data({ name: '__NUXT__' })).rejects.toMatchObject({ code: 'CANNOT_ACCESS', message: 'global data exceeds the 1000000 byte read limit' });
+});
+
+test('cyclic MAIN-world payloads report an unreadable global instead of NOT_FOUND', async () => {
+  const data = {}; data.self = data;
+  const x = setup({ scripting: { executeScript: async ({ world }) => world === 'MAIN'
+    ? [{ result: { name: '__NUXT__', bytes: 1, data } }]
+    : [{ result: { dataError: 'no embedded data block named __NUXT__', embedded: [] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await expect(x.tools.data({ name: '__NUXT__' })).rejects.toMatchObject({ code: 'CANNOT_ACCESS', message: 'global data is cyclic or cannot be serialized' });
+});
+
+test('invalid DOM candidate and global fallback have matching snapshot/list/read bytes', async () => {
+  const data = { value: 'from-global' }, bytes = JSON.stringify(data).length;
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => world === 'MAIN'
+    ? [{ result: args[0].name ? { name: '__NUXT__', bytes: 1, data } : [{ name: '__NUXT__', bytes }] }]
+    : [{ result: { embedded: [{ name: '__NUXT__', bytes: 15, parseError: true }], ...(args[0]?.dataOnly && { dataError: 'embedded data block __NUXT__ is not valid JSON', parseError: true }) } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  expect((await x.tools.snap({})).embedded).toEqual([{ name: '__NUXT__', bytes }]);
+  expect(await x.tools.data({ name: '__NUXT__' })).toMatchObject({ name: '__NUXT__', bytes, data });
+});
+
+test('unvalidated DOM JSON uses global summary and global bytes on named reads', async () => {
+  const data = { value: 'global-state' }, bytes = JSON.stringify(data).length;
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => world === 'MAIN'
+    ? [{ result: args[0].name ? { name: '__NUXT__', bytes: 999, data } : [{ name: '__NUXT__', bytes }] }]
+    : [{ result: args[0]?.dataOnly
+      ? { name: '__NUXT__', bytes: 65_550, data: { value: 'dom-state' }, unvalidated: true, embedded: [{ name: '__NUXT__', bytes: 65_550, unvalidated: true }] }
+      : { embedded: [{ name: '__NUXT__', bytes: 65_550, unvalidated: true }] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  expect((await x.tools.snap({})).embedded).toEqual([{ name: '__NUXT__', bytes }]);
+  expect(await x.tools.data({ name: '__NUXT__' })).toMatchObject({ name: '__NUXT__', bytes, data });
+});
+
+test('invalid JSON-LD and invalid NEXT_DATA report CANNOT_ACCESS rather than NOT_FOUND', async () => {
+  const calls = [];
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => {
+    calls.push(world || 'ISOLATED');
+    return [{ result: { dataError: `embedded data block ${args[0].dataName} is not valid JSON`, parseError: true, bytes: 10 } }];
+  } } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await expect(x.tools.data({ name: 'json-ld' })).rejects.toMatchObject({ code: 'CANNOT_ACCESS' });
+  await expect(x.tools.data({ name: '__NEXT_DATA__' })).rejects.toMatchObject({ code: 'CANNOT_ACCESS' });
+});
+
+test('over-budget inline candidate missing from DOM uses global listing and read bytes', async () => {
+  const data = { value: 'from-global' }, bytes = JSON.stringify(data).length;
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => world === 'MAIN'
+    ? [{ result: args[0].name ? { name: '__NUXT__', bytes: 999, data } : [{ name: '__NUXT__', bytes }] }]
+    : [{ result: args[0]?.dataOnly ? { dataError: 'no embedded data block named __NUXT__', embedded: [] } : { embedded: [] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  expect((await x.tools.data({})).embedded).toEqual([{ name: '__NUXT__', bytes }]);
+  expect(await x.tools.data({ name: '__NUXT__' })).toMatchObject({ name: '__NUXT__', bytes, data });
+});
+
+test('invalid DOM JSON falls back to a valid global and reports that source byte size', async () => {
+  const globalData = { value: 'global' };
+  const globalBytes = JSON.stringify(globalData).length;
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => world === 'MAIN'
+    ? [{ result: { name: '__INITIAL_STATE__', bytes: 999, data: globalData } }]
+    : [{ result: args[0]?.dataOnly
+      ? { dataError: 'embedded data block __INITIAL_STATE__ is not valid JSON', parseError: true, bytes: 14, embedded: [{ name: '__INITIAL_STATE__', bytes: 14, parseError: true }] }
+      : { embedded: [{ name: '__INITIAL_STATE__', bytes: 14 }] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const result = await x.tools.data({ name: '__INITIAL_STATE__' });
+  expect(result).toMatchObject({ name: '__INITIAL_STATE__', bytes: globalBytes, data: globalData });
+});
+
+test('DOM blocks keep the same source and byte count when a global has the same name', async () => {
+  const calls = [];
+  const x = setup({ scripting: { executeScript: async ({ world, args }) => {
+    calls.push(world || 'ISOLATED');
+    return world === 'MAIN'
+      ? [{ result: args[0].name ? { name: '__NUXT__', bytes: 200, data: { source: 'global' } } : [{ name: '__NUXT__', bytes: 200 }] }]
+      : [{ result: args[0]?.dataOnly ? { name: '__NUXT__', bytes: 10, data: { source: 'dom' }, embedded: [{ name: '__NUXT__', bytes: 10 }] } : { embedded: [{ name: '__NUXT__', bytes: 10 }] } }];
+  } } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  expect((await x.tools.snap({})).embedded).toEqual([{ name: '__NUXT__', bytes: 10 }]);
+  const mainCallsBeforeData = calls.filter((world) => world === 'MAIN').length;
+  const block = await x.tools.data({ name: '__NUXT__' });
+  expect(block).toMatchObject({ name: '__NUXT__', bytes: 10, data: { source: 'dom' } });
+  expect(calls.filter((world) => world === 'MAIN')).toHaveLength(mainCallsBeforeData);
+});
+
+test('page global results are filtered, validated, and deduplicated', async () => {
+  const x = setup({ scripting: { executeScript: async ({ world }) => world === 'MAIN' ? [{ result: [
+    { name: '__NUXT__', bytes: '5', data: { sku: 'bad' } }, { name: '__NUXT__', bytes: 99, data: { sku: 'N2' } },
+    { name: 'json-ld', bytes: 200, data: { fake: true } }, { name: '__APOLLO_STATE__', bytes: '12', data: { bad: true } },
+    { name: '__INITIAL_STATE__', bytes: 8, data: 'x' },
+  ] }] : [{ result: { title: 'page', embedded: [] } }] } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const snap = await x.tools.snap({});
+  expect(snap.embedded).toEqual([{ name: '__NUXT__', bytes: 99 }, { name: '__INITIAL_STATE__', bytes: 8 }]);
+});
+
+test('data checks blockers before reading embedded blocks', async () => {
+  const calls = [];
+  const x = setup({ scripting: { executeScript: async ({ func }) => {
+    calls.push(func.name);
+    return [{ result: func.name === 'detectBlocker' ? { kind: 'captcha', reason: 'verification' } : { embedded: [] } }];
+  } } }, { robber_tabId: 7 });
+  await expect(x.tools.data({})).rejects.toMatchObject({ code: 'HALT' });
+  expect(calls).toEqual(['detectBlocker']);
 });
 
 test('tab identity survives service worker wake-up within the same browser session', async () => {
@@ -29,7 +166,7 @@ test('tab identity survives service worker wake-up within the same browser sessi
   const first = setup({}, session);
   await first.tools.open({ url: 'https://example.test/', tab: 'active' });
   const awakened = setup({}, session);
-  expect(await awakened.tools.snap({})).toEqual({ title: 'existing' });
+  expect(await awakened.tools.snap({})).toEqual({ title: 'existing', embedded: [] });
 });
 
 test('browser startup clears persisted tab identities before reconnecting', async () => {
@@ -184,4 +321,24 @@ test('resumes grouping an owned tab left after interruption', async () => {
   x.state.robber_ownedTabId = 7;
   expect((await x.groupTab()).id).toBe(7);
   expect(creates).toBe(0);
+});
+
+test('wait times out when a condition matches only after its deadline', async () => {
+  const x = setup({}, { robber_tabId: 7 });
+  x.chrome.scripting.executeScript = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return [{ result: { matched: true, resCount: 0, url: 'https://example.test/' } }];
+  };
+  await expect(x.tools.wait({ text: 'ready', timeoutMs: 10 })).rejects.toMatchObject({ code: 'TIMEOUT' });
+});
+
+test('network idle waits for in-flight requests and a quiet period', async () => {
+  const x = setup({ get: async () => ({ id: 7, status: 'complete' }) }, { robber_tabId: 7 });
+  x.chrome.scripting.executeScript = async () => [{ result: { matched: true, url: 'https://example.test/' } }];
+  const request = { tabId: 7, requestId: 'request-1' };
+  x.chrome.webRequest.onBeforeRequest.listeners[0](request);
+  await expect(x.tools.wait({ netIdle: true, timeoutMs: 650 })).rejects.toMatchObject({ code: 'TIMEOUT' });
+  x.chrome.webRequest.onCompleted.listeners[0](request);
+  const result = await x.tools.wait({ netIdle: true, timeoutMs: 1200 });
+  expect(result.elapsedMs).toBeGreaterThanOrEqual(500);
 });

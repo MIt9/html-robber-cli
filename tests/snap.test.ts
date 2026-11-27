@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { cli, fakeExt, freePort, pairedExt, startSvc, tmpDir, until, VERSION } from "./helpers";
 import { renderText } from "../src/text";
+import { rpc } from "../src/client";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -28,6 +29,74 @@ const tools = () => {
 const jobs = async (svc: any) => (await svc.run("queue", "list")).json.jobs as any[];
 
 describe("open / snap", () => {
+  test("snap exposes embedded block names and data reads only from the current robber tab", async () => {
+    const svc = await startSvc();
+    try {
+      const embedded = [{ name: "json-ld", bytes: 48 }, { name: "__NEXT_DATA__", bytes: 24 }];
+      const seen: any[] = [];
+      await pairedExt(svc, { tools: {
+        snap: () => ({ ...SNAP, embedded }),
+        data: (args: any) => { seen.push(args); return args.name ? { name: args.name, bytes: 180, data: { sku: "S1", token: "private-token-11", key: "ASIA123456EXAMPLE", detail: "x".repeat(120) }, truncated: false } : { embedded }; },
+      } });
+      expect((await svc.run("snap")).json.embedded).toEqual(embedded);
+      const listed = await svc.run("data");
+      expect(listed.json).toEqual({ embedded });
+      const block = await svc.run("data", "__NEXT_DATA__", "--max-bytes", "70");
+      expect(block.json.truncated).toBe(true);
+      expect(block.json.data.preview).toContain('"token":"***"');
+      expect(JSON.stringify(block.json)).not.toContain("ASIA123456EXAMPLE");
+      const complete = await svc.run("data", "__NEXT_DATA__");
+      expect(complete.json.data.key).toBe("***");
+      expect(JSON.stringify(block.json.data)).not.toContain("private-token-11");
+      expect(Buffer.byteLength(JSON.stringify(block.json.data), "utf8")).toBeLessThanOrEqual(70);
+      const dataJob = (await jobs(svc)).find((job) => job.tool === "data");
+      expect(dataJob).not.toHaveProperty("result");
+      const stored = await svc.run("queue", "show", String(dataJob.id));
+      expect(JSON.stringify(stored.json)).not.toContain("private-token-11");
+      expect(seen).toEqual([
+        { name: undefined, maxBytes: 65536 },
+        { name: "__NEXT_DATA__", maxBytes: 70 },
+        { name: "__NEXT_DATA__", maxBytes: 65536 },
+      ]);
+    } finally { await svc.stop(); }
+  });
+
+  test("service validates maxBytes for direct RPC calls", async () => {
+    const svc = await startSvc();
+    try {
+      await pairedExt(svc, { tools: { data: () => ({}) } });
+      await expect(rpc("call", { tool: "data", args: { maxBytes: "70" } }, { dir: svc.dir, port: svc.port })).rejects.toMatchObject({ code: "USAGE" });
+      await expect(rpc("call", { tool: "data", args: { maxBytes: 10_000_001 } }, { dir: svc.dir, port: svc.port })).rejects.toMatchObject({ code: "USAGE" });
+    } finally { await svc.stop(); }
+  });
+
+  test("missing embedded block keeps the NOT_FOUND error and hint", async () => {
+    const svc = await startSvc();
+    try {
+      await pairedExt(svc, { tools: { data: () => { const error: any = new Error("no embedded data block named absent"); error.code = "NOT_FOUND"; throw error; } } });
+      const result = await svc.run("data", "absent");
+      expect(result.errJson.error.code).toBe("NOT_FOUND");
+      expect(result.errJson.error.hint).toContain("embedded data block names");
+    } finally { await svc.stop(); }
+  });
+
+  test("data byte limit clips redacted unicode and quote-heavy JSON efficiently", async () => {
+    const svc = await startSvc();
+    try {
+      await pairedExt(svc, { tools: {
+        snap: () => ({ ...SNAP, embedded: [{ name: "__NEXT_DATA__", bytes: 180_000 }] }),
+        data: () => ({ name: "__NEXT_DATA__", bytes: 180_000, data: { token: "private-token-clip", text: 'Їжак \\"quoted\\" '.repeat(8000) } }),
+      } });
+      const result = await svc.run("data", "__NEXT_DATA__", "--max-bytes", "2048");
+      expect(result.code).toBe(0);
+      expect(result.json.truncated).toBe(true);
+      expect(result.json.bytes).toBe(180_000);
+      expect(result.json.data.preview).toContain("***");
+      expect(result.json.data.preview).not.toContain("private-token-clip");
+      expect(Buffer.byteLength(JSON.stringify(result.json.data), "utf8")).toBeLessThanOrEqual(2048);
+    } finally { await svc.stop(); }
+  });
+
   test("text snapshots show selected file counts without exposing filenames", async () => {
     const svc = await startSvc();
     try {

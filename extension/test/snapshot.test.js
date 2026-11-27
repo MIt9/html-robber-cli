@@ -3,7 +3,8 @@ import { afterEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-const { snapshotPage } = require("../snapshot.js");
+import { runInNewContext } from "node:vm";
+const { snapshotPage, readPageGlobals } = require("../snapshot.js");
 
 let wins = [];
 afterEach(async () => { for (const w of wins) await w.happyDOM.close(); wins = []; });
@@ -15,6 +16,170 @@ async function page(html, url = "https://shop.test/login") {
   return w;
 }
 const byName = (s, name) => s.elements.find((e) => e.name === name);
+
+test("embedded JSON-LD and framework data can be returned from a page", async () => {
+  const w = await page('<script type="application/ld+json">{"@type":"Product","name":"Shoe"}</script><script id="__NEXT_DATA__" type="application/json">{"props":{"sku":"S1"}}</script><script id="__NUXT__" type="application/json">{"data":[{"sku":"N1"}]}</script><script id="__APOLLO_STATE__" type="application/json">{"ROOT_QUERY":{"sku":"A1"}}</script><script>window.__INITIAL_STATE__ = {"user":{"name":"Ada"}};</script>');
+  const listed = snapshotPage({ dataOnly: true }, w);
+  expect(listed.embedded.map(({ name }) => name)).toEqual(["json-ld", "__NEXT_DATA__", "__NUXT__", "__APOLLO_STATE__", "__INITIAL_STATE__"]);
+  expect(listed.embedded.every(({ bytes }) => bytes > 0)).toBe(true);
+  expect(snapshotPage({ dataOnly: true, dataName: "__NEXT_DATA__" }, w).data).toEqual({ props: { sku: "S1" } });
+  expect(snapshotPage({ dataOnly: true, dataName: "__NUXT__" }, w).data).toEqual({ data: [{ sku: "N1" }] });
+  expect(snapshotPage({ dataOnly: true, dataName: "__APOLLO_STATE__" }, w).data).toEqual({ ROOT_QUERY: { sku: "A1" } });
+  expect(snapshotPage({ dataOnly: true, dataName: "__INITIAL_STATE__" }, w).data).toEqual({ user: { name: "Ada" } });
+});
+
+test("oversized embedded blocks are listed without parsing and fail explicitly on read", async () => {
+  const w = await page(`<script type="application/ld+json">${"{".repeat(1_000_001)}</script>`);
+  const listed = snapshotPage({ dataOnly: true }, w);
+  expect(listed.embedded).toEqual([{ name: "json-ld", bytes: null }]);
+  expect(snapshotPage({ dataOnly: true, dataName: "json-ld" }, w).dataError).toContain("exceeds the 1000000 byte read limit");
+});
+
+test("unvalidated large typed JSON is marked in summaries and reports malformed reads", async () => {
+  const source = `{"data":"${"x".repeat(65_537)}",}`;
+  const w = await page(`<script id="__NUXT__" type="application/json">${source}</script>`);
+  const listed = snapshotPage({ dataOnly: true }, w);
+  expect(listed.embedded).toEqual([{ name: "__NUXT__", bytes: new TextEncoder().encode(source).length, unvalidated: true }]);
+  expect(snapshotPage({}, w).embedded).toEqual([{ name: "__NUXT__", bytes: new TextEncoder().encode(source).length, unvalidated: true }]);
+  expect(snapshotPage({ dataOnly: true, dataName: "__NUXT__" }, w)).toMatchObject({ parseError: true, dataError: "embedded data block __NUXT__ is not valid JSON" });
+});
+
+test("UTF-8 oversized unvalidated typed JSON reports an error without returning data", async () => {
+  const source = `{"data":"${"漢".repeat(350_000)}"}`;
+  expect(source.length).toBeLessThan(1_000_000);
+  expect(new TextEncoder().encode(source).length).toBeGreaterThan(1_000_000);
+  const w = await page(`<script id="__NUXT__" type="application/json">${source}</script>`);
+  expect(snapshotPage({ dataOnly: true }, w).embedded).toEqual([{ name: "__NUXT__", bytes: null }]);
+  const read = snapshotPage({ dataOnly: true, dataName: "__NUXT__" }, w);
+  expect(read.dataError).toContain("exceeds the 1000000 byte read limit");
+  expect(read).not.toHaveProperty("data");
+});
+
+test("serialized expansion over 1 MB is rejected while bytes remains the source size", async () => {
+  const source = `[${"1e20,".repeat(60_000)}1e20]`;
+  const sourceBytes = new TextEncoder().encode(source).length;
+  expect(sourceBytes).toBeLessThan(1_000_000);
+  expect(new TextEncoder().encode(JSON.stringify(JSON.parse(source))).length).toBeGreaterThan(1_000_000);
+  const w = await page(`<script id="__NEXT_DATA__" type="application/json">${source}</script>`);
+  expect(snapshotPage({ dataOnly: true }, w).embedded).toEqual([{ name: "__NEXT_DATA__", bytes: sourceBytes, unvalidated: true }]);
+  const read = snapshotPage({ dataOnly: true, dataName: "__NEXT_DATA__" }, w);
+  expect(read).toMatchObject({ name: "__NEXT_DATA__", bytes: sourceBytes });
+  expect(read.dataError).toContain("serialized data exceeds the 1000000 byte read limit");
+  expect(read).not.toHaveProperty("data");
+});
+
+test("embedded block listing is capped at 100 and marks truncation", async () => {
+  const scripts = Array.from({ length: 101 }, (_, i) => `<script type="application/ld+json">{"n":${i}}</script>`).join("");
+  const w = await page(scripts);
+  const result = snapshotPage({ dataOnly: true }, w);
+  expect(result.embedded).toHaveLength(100);
+  expect(result.embeddedTruncated).toBe(true);
+});
+
+test("over-budget invalid inline Nuxt assignments are omitted so the global can be used", async () => {
+  const source = `window.__NUXT__ = { "data": "${"x".repeat(65_537)}", }`;
+  const w = await page(`<script>${source}</script>`);
+  expect(snapshotPage({ dataOnly: true }, w).embedded).toEqual([]);
+});
+
+test("multiple JSON-LD blocks get distinct names and can be selected independently", async () => {
+  const w = await page('<script type="application/ld+json">{"@type":"Product","name":"First"}</script><script type="application/ld+json">{"@type":"BreadcrumbList","name":"Second"}</script>');
+  const s = snapshotPage({}, w);
+  expect(s.embedded.map(({ name }) => name)).toEqual(["json-ld", "json-ld#2"]);
+  expect(snapshotPage({ dataOnly: true, dataName: "json-ld#2" }, w).data).toEqual({ "@type": "BreadcrumbList", name: "Second" });
+});
+
+test("data-only reads leave the latest element refs and snapshot generation untouched", async () => {
+  const w = await page('<button>Keep target</button><script type="application/ld+json">{"@type":"Thing","name":"Shoe"}</script>');
+  const before = snapshotPage({}, w);
+  const refs = w.__robberRefs;
+  const nextId = w.__robberNextId;
+  const snapGen = w.__robberSnapGen;
+  const data = snapshotPage({ dataOnly: true, dataName: "json-ld" }, w);
+  expect(data.data).toEqual({ "@type": "Thing", name: "Shoe" });
+  expect(w.__robberRefs).toBe(refs);
+  expect(w.__robberNextId).toBe(nextId);
+  expect(w.__robberSnapGen).toBe(snapGen);
+  expect(before.elements[0].id).toBe("e1");
+});
+
+test("already-installed window globals can be listed and read without executing site scripts", () => {
+  let getterCalled = false;
+  const win = { __NUXT__: { data: [{ sku: "N1" }] }, __APOLLO_STATE__: { ROOT_QUERY: { sku: "A1" } } };
+  Object.defineProperty(win, "__INITIAL_STATE__", { get() { getterCalled = true; return { token: "must-not-read" }; } });
+  const listed = readPageGlobals({}, win);
+  expect([listed[0].name, listed[1].name]).toEqual(["__NUXT__", "__APOLLO_STATE__"]);
+  expect(listed[0]).not.toHaveProperty("data");
+  expect(Number.isSafeInteger(listed[0].bytes)).toBe(true);
+  expect(readPageGlobals({ name: "__NUXT__" }, win).data).toEqual({ data: [{ sku: "N1" }] });
+  expect(getterCalled).toBe(false);
+});
+
+test("global readers skip circular and over-limit objects", () => {
+  const circular = {};
+  circular.self = circular;
+  const win = { __NUXT__: circular, __APOLLO_STATE__: { value: "x".repeat(1_000_001) } };
+  const blocks = readPageGlobals({}, win);
+  expect([blocks[0].name, blocks[1].name]).toEqual(["__NUXT__", "__APOLLO_STATE__"]);
+});
+
+test("global readers reject sparse arrays above the value limit", () => {
+  const win = { __NUXT__: { sparse: Object.assign([], { length: 20_001 }) } };
+  expect(readPageGlobals({ name: "__NUXT__" }, win).dataError).toContain("exceeds read limits");
+});
+
+test("global traversal budget is shared across globals and bounded per property", () => {
+  const tooManyKeys = Object.fromEntries(Array.from({ length: 20_001 }, (_, i) => ["k" + i, i]));
+  const win = { __NUXT__: Array(6_000), __APOLLO_STATE__: Array(6_000), __INITIAL_STATE__: tooManyKeys };
+  const blocks = readPageGlobals({}, win);
+  expect(blocks[0].name).toBe("__NUXT__");
+  expect(blocks[1].dataError).toBeUndefined();
+  expect(blocks[2].dataError).toContain("read limits");
+});
+
+test("global budget counts nested and shared sparse array slots", () => {
+  const shared = Array(2);
+  const win = { __NUXT__: Array(11_000).fill(shared) };
+  expect(readPageGlobals({ name: "__NUXT__" }, win).dataError).toContain("exceeds read limits");
+});
+
+test("global readers report circular and oversized globals instead of missing them", () => {
+  const circular = {}; circular.self = circular;
+  const win = { __NUXT__: circular, __APOLLO_STATE__: { value: "x".repeat(1_000_001) } };
+  expect(readPageGlobals({ name: "__NUXT__" }, win).dataError).toContain("circular");
+  expect(readPageGlobals({ name: "__APOLLO_STATE__" }, win).dataError).toContain("read limits");
+});
+
+test("global readers preserve JSON semantics for undefined and function values", () => {
+  const win = { __NUXT__: { omit: undefined, handler() {}, rows: [undefined, () => {}, 2] } };
+  expect(readPageGlobals({ name: "__NUXT__" }, win).data).toEqual({ rows: [null, null, 2] });
+});
+
+test("global reader does not invoke Array.prototype.toJSON or inherited index setters", () => {
+  const result = runInNewContext(`(() => {
+    let toJSONCalled = false, setterCalled = false;
+    Object.defineProperty(Array.prototype, "toJSON", { configurable: true, value() { toJSONCalled = true; return "changed"; } });
+    Object.defineProperty(Array.prototype, "0", { configurable: true, set() { setterCalled = true; } });
+    const win = { __NUXT__: { values: ["kept"] } };
+    const read = (${readPageGlobals.toString()});
+    const data = read({ name: "__NUXT__" }, win).data;
+    return { data, toJSONCalled, setterCalled };
+  })()`, { TextEncoder });
+  expect(result.data.values[0]).toBe("kept");
+  expect(result.toJSONCalled).toBe(false);
+  expect(result.setterCalled).toBe(false);
+});
+
+test("malformed bounded DOM JSON is marked for global fallback", async () => {
+  const w = await page(`<script id="__NUXT__" type="application/json">{\"data\":undefined}</script><script>window.__INITIAL_STATE__={user:undefined}</script>`);
+  expect(snapshotPage({ dataOnly: true }, w).embedded).toEqual([{ name: "__NUXT__", bytes: 18, parseError: true }, { name: "__INITIAL_STATE__", bytes: 16, parseError: true }]);
+});
+
+test("inline assignment scan ignores comparisons, JSON.parse calls and executable Nuxt wrappers", async () => {
+  const w = await page('<script>if(window.__INITIAL_STATE__==null){window.__INITIAL_STATE__={"fake":true}}</script><script>window.__INITIAL_STATE__=JSON.parse("{\\"fake\\":true}")</script><script>window.__NUXT__=(function(a){return {data:a}}([1]))</script>');
+  const s = snapshotPage({}, w);
+  expect(s.embedded).toEqual([]);
+});
 
 test("file counts appear only on file inputs", async () => {
   const w = await page('<main><label>Upload <input type="file"></label><button type="file">Continue</button></main>');

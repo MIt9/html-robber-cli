@@ -7,6 +7,7 @@ import { CliError } from "./errors";
 import { compatible, pinnedId } from "./ext";
 import { findElements } from "./find";
 import { planFormFill } from "./form";
+import { redactJson } from "./redact";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
 import { classify, type Action, type Target } from "./rules";
@@ -52,6 +53,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   ping: { kind: "read", timeout: 10_000 },
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
   snap: { kind: "read", timeout: 20_000 },
+  data: { kind: "read", timeout: 20_000 },
   inspect: { kind: "read", timeout: 10_000 },
   follow: { kind: "read", timeout: 60_000 },
   click: { kind: "write", timeout: 30_000 },
@@ -59,6 +61,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   fillForm: { kind: "write", timeout: 30_000 },
   upload: { kind: "write", timeout: 60_000 },
   submit: { kind: "write", timeout: 60_000 },
+  wait: { kind: "read", timeout: 15_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
 const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
@@ -69,6 +72,8 @@ const EXT_CODES: Record<string, string> = {
   CANNOT_ACCESS: "robber reads only http(s) pages (not chrome:// or the Web Store); wait for the page to load and run `robber snap` again.",
   STALE_REF: "Run `robber snap` to get fresh element ids.",
   CANNOT_ACT: "Check the element id and state with `robber snap`.",
+  TIMEOUT: "Increase --timeout or run `robber snap` to inspect the current page.",
+  NOT_FOUND: "Run `robber snap` to list embedded data block names.",
   HALT: HALT_HINT,
 };
 // Commands wait this long for the extension to (re)connect and authenticate before NOT_CONNECTED; env only for tests.
@@ -206,7 +211,26 @@ export async function startService(cfg: Cfg) {
     if (!q.start(job.id)) return sweep(); // past its deadline (checked atomically by start): TIMEOUT, never sent
     const c = call(ws, job);
     let j: Job, late = false, haltErr: CliError | null = null;
-    try { j = q.finish(job.id, await c.result, job.tool !== "open" && job.tool !== "snap"); } catch (e: any) {
+    try {
+      const result = await c.result;
+      const safeResult: any = job.tool === "data" ? redactJson(result) : result;
+      if (job.tool === "data" && job.args.name && safeResult && typeof safeResult === "object" && "data" in safeResult) {
+        const json = JSON.stringify(safeResult.data);
+        const maxBytes = Number(job.args.maxBytes) || 65_536;
+        if (Buffer.byteLength(json, "utf8") > maxBytes) {
+          let low = 0, high = json.length;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            const candidate = JSON.stringify({ truncated: true, preview: json.slice(0, middle) });
+            if (Buffer.byteLength(candidate, "utf8") <= maxBytes) low = middle;
+            else high = middle - 1;
+          }
+          safeResult.data = { truncated: true, preview: json.slice(0, low) };
+          safeResult.truncated = true;
+        } else safeResult.truncated = false;
+      }
+      j = q.finish(job.id, safeResult, job.tool !== "open" && job.tool !== "snap" && job.tool !== "data");
+    } catch (e: any) {
       if (e instanceof CliError && e.code === "HALT") {
         q.setHalt(e.message, job.id);
         j = q.haltJob(job.id, e.message);
@@ -311,6 +335,7 @@ export async function startService(cfg: Cfg) {
       if (!t) throw new CliError("USAGE", `Unknown tool ${p.tool}`);
       const timeoutMs = p.timeoutMs ?? t.timeout;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 600_000) throw new CliError("USAGE", "timeout must be 100..600000 ms");
+      const queueTimeoutMs = p.tool === "wait" ? Math.min(600_000, timeoutMs + 2_000) : timeoutMs;
       // a paired extension reconnects on its own within seconds (service restart, worker wake-up); never paired = no point waiting
       for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
       const haltAfterWait = q.getHalt();
@@ -334,6 +359,13 @@ export async function startService(cfg: Cfg) {
 
       const rawArgs = (p.args ?? {}) as Record<string, unknown>;
       const { confirm: confirmed, ...cleanArgs } = rawArgs;
+      if (p.tool === "data") {
+        const maxBytes = rawArgs.maxBytes === undefined ? 65_536 : rawArgs.maxBytes;
+        if (typeof maxBytes !== "number" || !Number.isSafeInteger(maxBytes) || maxBytes < 40 || maxBytes > 10_000_000) {
+          throw new CliError("USAGE", "maxBytes must be an integer 40..10000000");
+        }
+        cleanArgs.maxBytes = maxBytes;
+      }
       let expectedGen: number | undefined;
       if ((p.tool === "click" || p.tool === "follow" || p.tool === "submit") && !confirmed) {
         const inspected = (await enqueueAndWait("inspect", { action: p.tool, id: cleanArgs.id }, TOOLS.inspect!.timeout)) as Target & { snapGen?: number };
@@ -351,7 +383,7 @@ export async function startService(cfg: Cfg) {
         }
       }
 
-      return enqueueAndWait(p.tool, { ...cleanArgs, ...(expectedGen != null && { expectedGen }) }, timeoutMs);
+      return enqueueAndWait(p.tool, { ...cleanArgs, ...(expectedGen != null && { expectedGen }) }, queueTimeoutMs);
     },
     find: async (p, signal) => {
       const intent = String(p.intent ?? "").trim();

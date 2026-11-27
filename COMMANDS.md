@@ -11,10 +11,10 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
 | `open <url>` | `--tab active`, `--full` (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | implemented |
-| `snap` | `--full` (no truncation) | compact snapshot of robber's current tab; `NO_TAB` if closed | none | v1 | implemented |
+| `snap` | `--full` (no truncation) | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | implemented |
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | implemented |
-| `data [<name>]` | `--max-bytes N` | list of embedded data blocks, or the named block's JSON | none | v1 | planned |
-| `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | planned |
+| `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | implemented |
+| `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | implemented |
 | `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators | none | v1 | planned |
 | `site clear <host>` | | removes cache file | none (local) | v1 | planned |
 

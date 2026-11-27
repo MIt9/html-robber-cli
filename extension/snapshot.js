@@ -31,6 +31,24 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     let checkVisibility = null;
     try { checkVisibility = nat(E, 'checkVisibility'); } catch { /* older engine: everything counts as visible */ }
     const doc = win.document, docEl = nat(D, 'documentElement'), docUrl = nat(D, 'URL'), docTitle = nat(D, 'title'), body = nat(D, 'body');
+    if (opts.dataOnly) {
+      const blocks = embeddedBlocks(docEl(doc), kids, tagName, attr, textOf);
+      const summary = blocks.map(({ name, bytes, parseError, unvalidated }) => ({ name, bytes, ...(parseError && { parseError: true }), ...(unvalidated && { unvalidated: true }) }));
+      if (!opts.dataName) return { embedded: summary, ...(blocks.truncated && { embeddedTruncated: true }) };
+      const block = blocks.find(({ name }) => name === opts.dataName);
+      if (!block) return { dataError: blocks.truncated ? `embedded block list is capped at 100; ${opts.dataName} may be omitted` : `no embedded data block named ${opts.dataName}`, ...(blocks.truncated && { embeddedTruncated: true }) };
+      if (block.bytes == null) return { dataError: `embedded data block ${block.name} exceeds the 1000000 byte read limit` };
+      if (block.parseError) return { dataError: `embedded data block ${block.name} is not valid JSON`, parseError: true };
+      try {
+        const data = JSON.parse(block.source);
+        const serialized = JSON.stringify(data);
+        if (typeof serialized !== 'string' || new TextEncoder().encode(serialized).length > 1_000_000) {
+          return { name: block.name, bytes: block.bytes, dataError: 'serialized data exceeds the 1000000 byte read limit' };
+        }
+        return { name: block.name, bytes: block.bytes, data, ...(block.unvalidated && { unvalidated: true }) };
+      }
+      catch { return { dataError: `embedded data block ${block.name} is not valid JSON`, parseError: true }; }
+    }
 
     // C0/C1 controls and bidi overrides would reach a terminal (escape sequences, spoofed text): stripped from every string.
     const CTRL = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/g;
@@ -303,11 +321,153 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     const text = clean(main ? (hasSecretText ? safeText(main, true) : main.innerText ?? textOf(main)) : '');
     const snap = { title: clean(docTitle(doc), 300), url: redactUrl(docUrl(doc)), text: full ? text : text.slice(0, TEXT_MAX), textLength: text.length, snapGen: win.__robberSnapGen };
     if (!full && text.length > TEXT_MAX) snap.truncated = true;
-    Object.assign(snap, { elements, links, forms: formsOut, unsupported });
+    const embedded = embeddedBlocks(docEl(doc), kids, tagName, attr, textOf);
+    const embeddedSummary = embedded.map(({ name, bytes, parseError, unvalidated }) => ({ name, bytes, ...(parseError && { parseError: true }), ...(unvalidated && { unvalidated: true }) }));
+    Object.assign(snap, { elements, links, forms: formsOut, unsupported, embedded: embeddedSummary, ...(embedded.truncated && { embeddedTruncated: true }) });
     const omEls = Math.max(0, elementsTotal - MAX_ELEMENTS) + skippedEls, omLinks = Math.max(0, linksTotal - MAX_LINKS) + skippedLinks;
     if (!full && (omEls || omLinks)) snap.omitted = { elements: omEls, links: omLinks }; // skipped candidates are counted before visibility/dedup: an upper bound
     return snap;
   }
+
+  // Embedded script text is inspected in the isolated world and never executed.
+  function embeddedBlocks(root, kids, tagName, attr, textOf) {
+    const blocks = [], counts = new Map();
+    let validationBudget = 0;
+    const validateCandidate = (source) => {
+      if (source.length > 65_536 || validationBudget + source.length > 1_000_000) return false;
+      validationBudget += source.length;
+      return true;
+    };
+    const add = (name, source, validate = false) => {
+      if (blocks.length >= 100) {
+        Object.defineProperty(blocks, 'truncated', { value: true, configurable: true });
+        return;
+      }
+      let parseError = false;
+      const bytes = source.length > 1_000_000 ? null : new TextEncoder().encode(source).length;
+      const boundedBytes = bytes != null && bytes <= 1_000_000 ? bytes : null;
+      const unvalidated = validate && boundedBytes != null && !validateCandidate(source);
+      if (validate && boundedBytes != null && !unvalidated) { try { JSON.parse(source); } catch { parseError = true; } }
+      const count = (counts.get(name) || 0) + 1;
+      counts.set(name, count);
+      blocks.push({ name: count === 1 ? name : name + '#' + count, bytes: boundedBytes, source, ...(parseError && { parseError }), ...(unvalidated && { unvalidated: true }) });
+    };
+    const stack = [root], scripts = [];
+    while (stack.length) {
+      const node = stack.pop();
+      if (tagName(node).toUpperCase() === 'SCRIPT') scripts.push(node);
+      const children = kids(node);
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    }
+    for (const script of scripts) {
+      const type = (attr(script, 'type') || '').toLowerCase();
+      const id = attr(script, 'id');
+      const source = textOf(script) || '';
+      if (type === 'application/ld+json') add('json-ld', source, true);
+      else if (type === 'application/json' && (id === '__NEXT_DATA__' || id === '__NUXT__' || id === '__APOLLO_STATE__')) add(id, source, true);
+      else if (source.length <= 1_000_000) {
+        const match = /^\s*(?:window\s*\.\s*)?(__INITIAL_STATE__|__NUXT__|__APOLLO_STATE__)\s*=(?!=|>)\s*(?=[{[])/.exec(source);
+        if (match) {
+          const start = source.search(/[\[{]/g);
+          let depth = 0, quoted = false, escaped = false, end = -1;
+          for (let i = start; start >= 0 && i < source.length; i++) {
+            const c = source[i];
+            if (quoted) { if (escaped) escaped = false; else if (c === '\\') escaped = true; else if (c === '"') quoted = false; }
+            else if (c === '"') quoted = true;
+            else if (c === '{' || c === '[') depth++;
+            else if ((c === '}' || c === ']') && --depth === 0) { end = i + 1; break; }
+          }
+          if (end > start) {
+            const literal = source.slice(start, end);
+            if (literal.length <= 65_536 && validationBudget + literal.length <= 1_000_000) add(match[1], literal, true);
+          }
+        }
+      }
+      if (blocks.truncated) break;
+    }
+    return blocks;
+  }
 }
 
-if (typeof module !== 'undefined') module.exports = { snapshotPage };
+// Reads globals in MAIN world without eval; page-modified intrinsics and Proxy traps can still run during reflection.
+function readPageGlobals(opts = {}, win = window) {
+  const names = ['__NUXT__', '__APOLLO_STATE__', '__INITIAL_STATE__'];
+  const MAX_GLOBAL_BYTES = 1_000_000, MAX_DEPTH = 40, MAX_NODES = 20_000;
+  const OMIT = {};
+  const newList = () => { const list = []; Object.setPrototypeOf(list, null); return list; };
+  const append = (list, value) => Object.defineProperty(list, String(list.length), { value, enumerable: true, configurable: true, writable: true });
+  const budget = { nodes: 0, textBytes: 0 };
+  const visit = () => { if (++budget.nodes > MAX_NODES) throw new Error('global data exceeds limits'); };
+  const clone = (value, inArray, seen = new Set(), depth = 0) => {
+    visit();
+    if (depth > MAX_DEPTH) throw new Error('global data exceeds limits');
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== value || value === Infinity || value === -Infinity ? null : value;
+    if (typeof value === 'string') {
+      if (value.length > MAX_GLOBAL_BYTES) throw new Error('global data exceeds limits');
+      budget.textBytes += new TextEncoder().encode(value).length;
+      if (budget.textBytes > MAX_GLOBAL_BYTES) throw new Error('global data exceeds limits');
+      return value;
+    }
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return inArray ? null : OMIT;
+    if (typeof value !== 'object' || seen.has(value)) throw new Error('not plain JSON data');
+    seen.add(value);
+    const isArray = Array.isArray(value);
+    const arrayLength = isArray ? value.length : 0;
+    if (arrayLength > MAX_NODES) throw new Error("global data exceeds limits");
+    if (ArrayBuffer.isView(value)) throw new Error('typed arrays are not supported');
+    let copy;
+    if (isArray) {
+      copy = newList();
+      for (let i = 0; i < arrayLength; i++) {
+        visit();
+        const d = Object.getOwnPropertyDescriptor(value, String(i));
+        const item = !d || !('value' in d) ? null : clone(d.value, true, seen, depth + 1);
+        append(copy, item === OMIT ? null : item);
+      }
+    } else {
+      copy = Object.create(null);
+      let properties = 0;
+      for (const key in value) {
+        if (++properties > MAX_NODES) throw new Error('global data exceeds limits');
+        visit();
+        budget.textBytes += key.length;
+        if (budget.textBytes > MAX_GLOBAL_BYTES) throw new Error('global data exceeds limits');
+        const d = Object.getOwnPropertyDescriptor(value, key);
+        if (!d || !d.enumerable || !('value' in d)) continue;
+        const item = clone(d.value, false, seen, depth + 1);
+        if (item !== OMIT) copy[key] = item;
+      }
+    }
+    seen.delete(value);
+    return copy;
+  };
+  const blocks = newList();
+  const requested = opts.name && names.includes(opts.name) ? [opts.name] : names;
+  for (let nameIndex = 0; nameIndex < requested.length; nameIndex++) {
+    const name = requested[nameIndex];
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(win, name);
+      if (!descriptor) continue;
+      if (!('value' in descriptor)) {
+        append(blocks, { name, dataError: 'global is accessor-backed and unreadable' });
+        continue;
+      }
+      const data = clone(descriptor.value, false);
+      if (data === OMIT) continue;
+      const source = JSON.stringify(data);
+      const bytes = new TextEncoder().encode(source).length;
+      if (bytes > MAX_GLOBAL_BYTES) append(blocks, { name, dataError: 'global data exceeds the 1000000 byte read limit' });
+      else append(blocks, opts.name === name ? { name, bytes, data } : { name, bytes });
+    } catch {
+      append(blocks, { name, dataError: 'global is circular, non-JSON, accessor-backed, or exceeds read limits' });
+    }
+  }
+  if (opts.name) {
+    for (let i = 0; i < blocks.length; i++) if (blocks[i].name === opts.name) return blocks[i];
+    return { dataError: `no embedded data block named ${opts.name}` };
+  }
+  return blocks;
+}
+
+if (typeof module !== 'undefined') module.exports = { snapshotPage, readPageGlobals };

@@ -1,6 +1,6 @@
 // robber bridge: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
 // Handshake, pairing and the "run nothing for an unproven service" gate live in protocol.js (unit-tested).
-importScripts('protocol.js', 'snapshot.js', 'actions.js', 'halt.js');
+importScripts('protocol.js', 'snapshot.js', 'actions.js', 'halt.js', 'wait.js');
 
 const VERSION = chrome.runtime.getManifest().version; // equals package.json "version"; bumped together
 let ws = null, connecting = false, pendingCode = null; // code from the popup, kept in memory only until used
@@ -8,6 +8,28 @@ let fails = 0, retryTimer = null; // fast reconnect while this worker lives; the
 const tools = toolQueue((call) => runTool(call), (sock, r) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(r)); });
 
 const setBadge = (text) => chrome.action.setBadgeText({ text }).catch(() => {});
+
+// Track requests from worker startup so waits also see requests already in flight.
+const network = new Map();
+function networkState(tabId) {
+  if (!network.has(tabId)) network.set(tabId, { active: new Set(), changed: Date.now() });
+  return network.get(tabId);
+}
+chrome.webRequest.onBeforeRequest.addListener(({ tabId, requestId }) => {
+  if (tabId < 0) return;
+  const state = networkState(tabId);
+  state.active.add(requestId);
+  state.changed = Date.now();
+}, { urls: ['<all_urls>'] });
+const requestFinished = ({ tabId, requestId }) => {
+  if (tabId < 0) return;
+  const state = networkState(tabId);
+  state.active.delete(requestId);
+  state.changed = Date.now();
+};
+chrome.webRequest.onCompleted.addListener(requestFinished, { urls: ['<all_urls>'] });
+chrome.webRequest.onErrorOccurred.addListener(requestFinished, { urls: ['<all_urls>'] });
+chrome.tabs.onRemoved.addListener((tabId) => network.delete(tabId));
 
 // ---- tabs: own "robber" tab group by default; `tab: "active"` attaches to the user's tab without moving it ----
 const GROUP = 'robber';
@@ -46,7 +68,7 @@ async function groupTab() {
 }
 
 // Resolves on the first 'complete' after a 'loading' (so a stale 'complete' of the previous page does not count), or after ms.
-// ponytail: fixed cap + settle; a hash-only navigation waits the full cap. `wait --net-idle` is a later ticket.
+// ponytail: fixed cap + settle; a hash-only navigation waits the full cap.
 function loaded(tabId, ms = 30000) {
   let cancel;
   const promise = new Promise((resolve) => {
@@ -92,8 +114,67 @@ async function snapTab(tabId, full, preserveIds = false) {
   }
   if (!r || r.result == null) throw toolError('CANNOT_ACCESS', 'the snapshot script returned nothing (page still loading or blocked)');
   if (r.result.error) throw toolError('CANNOT_ACCESS', `cannot read this page: ${r.result.error}`);
+  const merged = mergeEmbedded(r.result.embedded || [], await pageGlobals(tabId), !!r.result.embeddedTruncated);
+  r.result.embedded = merged.embedded;
+  if (merged.truncated) r.result.embeddedTruncated = true;
   saveSnap(tabId, r.result);
   return r.result;
+}
+
+async function pageGlobals(tabId, opts = {}) {
+  const allowed = ['__NUXT__', '__APOLLO_STATE__', '__INITIAL_STATE__'];
+  const missing = (name) => ({ dataError: `no embedded data block named ${name}` });
+  const measure = (block) => {
+    if (!block || !allowed.includes(block.name) || !Number.isSafeInteger(block.bytes) || block.bytes < 0 || !Object.hasOwn(block, 'data')) return null;
+    try {
+      const json = JSON.stringify(block.data);
+      if (typeof json !== 'string') return null;
+      const bytes = new TextEncoder().encode(json).length;
+      return bytes <= 1_000_000 ? { name: block.name, bytes, data: block.data } : { dataError: 'global data exceeds the 1000000 byte read limit' };
+    } catch { return { dataError: 'global data is cyclic or cannot be serialized' }; }
+  };
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: readPageGlobals, args: [opts] });
+    const result = r?.result;
+    if (opts.name) {
+      if (!allowed.includes(opts.name)) return missing(opts.name);
+      if (result?.dataError) return { dataError: String(result.dataError).slice(0, 160) };
+      if (result?.name !== opts.name) return missing(opts.name);
+      const measured = measure(result);
+      return measured?.dataError ? measured : measured ? { ...measured, bytes: measured.bytes } : { dataError: 'global data is unreadable or not valid JSON' };
+    }
+    if (!Array.isArray(result)) return [];
+    const seen = new Set(), blocks = [];
+    for (let i = 0; i < result.length && i < 100; i++) {
+      const block = result[i];
+      if (!block || !allowed.includes(block.name) || seen.has(block.name)) continue;
+      let summary;
+      if (block.dataError) summary = { name: block.name, bytes: null };
+      else if (Number.isSafeInteger(block.bytes) && block.bytes >= 0 && block.bytes <= 1_000_000) summary = { name: block.name, bytes: block.bytes };
+      if (summary) {
+        seen.add(block.name);
+        blocks.push(summary);
+      }
+    }
+    return blocks;
+  } catch {
+    return opts.name ? { dataError: `no readable embedded data block named ${opts.name}` } : [];
+  }
+}
+
+function mergeEmbedded(domBlocks, globals, alreadyTruncated = false) {
+  const merged = [...domBlocks];
+  let truncated = alreadyTruncated;
+  for (let i = 0; Array.isArray(globals) && i < globals.length; i++) {
+    const block = globals[i];
+    const summary = { name: block.name, bytes: block.bytes };
+    const existing = merged.findIndex((current) => current.name === block.name);
+    if (existing >= 0) {
+      if (merged[existing].parseError || merged[existing].unvalidated) merged[existing] = summary;
+    } else if (merged.length < 100) merged.push(summary);
+    else truncated = true;
+  }
+  return { embedded: merged.map(({ name, bytes }) => ({ name, bytes })), truncated };
 }
 
 // Waits briefly to see if an action starts a full navigation; if it does, waits for 'complete'.
@@ -198,6 +279,50 @@ const TOOLS = {
     return snapTab(tab.id, full);
   },
   snap: async ({ full }) => snapTab((await robberTab()).id, full),
+  data: async ({ name }) => {
+    const tab = await robberTab();
+    await checkBlocker(tab.id);
+    let r;
+    try { [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: snapshotPage, args: [{ dataOnly: true, ...(name && { dataName: name }) }] }); }
+    catch (e) {
+      if (!await chrome.tabs.get(tab.id).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+      throw toolError('CANNOT_ACCESS', `cannot read this page: ${e?.message ?? e}`);
+    }
+    if (!r?.result || r.result.error) throw toolError('CANNOT_ACCESS', r?.result?.error || 'the data script returned nothing');
+    if (!name) {
+      const merged = mergeEmbedded(r.result.embedded || [], await pageGlobals(tab.id), !!r.result.embeddedTruncated);
+      return { embedded: merged.embedded, ...(merged.truncated && { embeddedTruncated: true }) };
+    }
+    let data = r.result.data;
+    if (r.result.dataError) {
+      const globalNames = ['__NUXT__', '__APOLLO_STATE__', '__INITIAL_STATE__'];
+      const missing = r.result.dataError.startsWith('no embedded data block named ');
+      const parseError = r.result.parseError === true;
+      if (!missing && !parseError) throw toolError('CANNOT_ACCESS', r.result.dataError);
+      if (!globalNames.includes(name)) {
+        if (parseError) throw toolError('CANNOT_ACCESS', r.result.dataError);
+        throw toolError('NOT_FOUND', r.result.dataError);
+      }
+      const globalResult = await pageGlobals(tab.id, { name });
+      if (globalResult?.dataError) {
+        if (globalResult.dataError.startsWith('no embedded data block named ')) {
+          if (parseError) throw toolError('CANNOT_ACCESS', r.result.dataError);
+          throw toolError('NOT_FOUND', globalResult.dataError);
+        }
+        throw toolError('CANNOT_ACCESS', globalResult.dataError);
+      }
+      data = globalResult.data;
+      r.result.bytes = globalResult.bytes;
+    }
+    if (r.result.unvalidated && ['__NUXT__', '__APOLLO_STATE__', '__INITIAL_STATE__'].includes(name)) {
+      const globalResult = await pageGlobals(tab.id, { name });
+      if (!globalResult?.dataError) {
+        data = globalResult.data;
+        r.result.bytes = globalResult.bytes;
+      }
+    }
+    return { name, bytes: r.result.bytes, data };
+  },
   inspect: async (args) => {
     const tab = await robberTab();
     let r;
@@ -257,6 +382,41 @@ const TOOLS = {
     return diffSnapshots(before, after, meta);
   },
   submit: async (args) => runAction('submit', args),
+  wait: async (args) => {
+    const tab = await robberTab();
+    const timeoutMs = Number(args.timeoutMs) || 15000;
+    const start = Date.now();
+    const deadline = start + timeoutMs;
+    const matched = [
+      ...(args.url ? ['url'] : []),
+      ...(args.text ? ['text'] : []),
+      ...(args.el ? ['el'] : []),
+      ...(args.netIdle ? ['net-idle'] : []),
+    ];
+    let lastObs = {};
+    const net = args.netIdle ? networkState(tab.id) : null;
+    const idleStart = Date.now();
+    while (true) {
+      const curTab = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!curTab) throw toolError('NO_TAB', 'the robber tab was closed');
+      await checkBlocker(tab.id);
+      let obs = { matched: false, url: '', title: '' };
+      try {
+        const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: checkWaitPage, args: [args] });
+        if (r?.result) obs = r.result;
+      } catch { /* page may be mid-navigation */ }
+      lastObs = obs;
+      const netOk = !net || (curTab.status === 'complete' && net.active.size === 0 && Date.now() - Math.max(idleStart, net.changed) >= 500);
+      if (Date.now() >= deadline) {
+        const elapsed = Date.now() - start;
+        throw toolError('TIMEOUT', `Wait timed out after ${elapsed}ms; last observed url=${lastObs.url || '[unavailable]'}${lastObs.title ? ` title=${JSON.stringify(lastObs.title)}` : ''}`);
+      }
+      if (obs.matched && netOk) {
+        return { ok: true, matched, elapsedMs: Date.now() - start, url: obs.url || '[unavailable]' };
+      }
+      await new Promise((res) => setTimeout(res, 150));
+    }
+  },
 };
 
 async function runTool({ id, tool, args }) {

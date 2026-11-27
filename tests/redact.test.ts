@@ -1,12 +1,26 @@
 import { expect, test } from "bun:test";
 import { MASK, redactBody, redactHeaders, redactJson, redactRecord, redactUrl } from "../src/redact";
 
-for (const key of ["password", "passwd", "pwd", "pass", "secret", "token", "access_token", "refresh-token", "id_token", "api_key", "key", "csrf", "xsrf", "authenticity_token", "session", "session_id", "sid", "auth", "authorization", "card", "card_number", "cc_number", "cc", "pan", "cvv", "cvc", "cvv2", "ssn", "otp", "pin"]) {
+for (const key of ["password", "passwd", "pwd", "pass", "secret", "clientSecret", "privateKey", "jwt", "passwordConfirmation", "sessionToken", "authToken", "csrfToken", "googleMapsApiKey", "x-api-key", "accessKey", "awsAccessKeyId", "userSessionId", "PHPSESSID", "cookie", "cookies", "set-cookie", "cookieJar", "credentials", "authCode", "otpCode", "authKey", "encryptionKey", "signingKey", "NEXT_PUBLIC_STRIPE_KEY", "passphrase", "connect.sid", "token", "access_token", "refresh-token", "id_token", "api_key", "key", "csrf", "xsrf", "authenticity_token", "session", "session_id", "sid", "auth", "authorization", "card", "card_number", "cc_number", "cc", "pan", "cvv", "cvc", "cvv2", "ssn", "otp", "pin"]) {
   test(`secret field ${key}`, () => expect(redactJson({ [key.toUpperCase()]: "value" })).toEqual({ [key.toUpperCase()]: MASK }));
 }
-for (const key of ["keyword", "monkey", "passage", "author", "cardinal", "tokenizer_version"]) {
+for (const key of ["keyword", "monkey", "passage", "author", "cardinal", "tokenizer_version", "cookieConsent"]) {
   test(`ordinary field ${key}`, () => expect(redactJson({ [key]: "value" })).toEqual({ [key]: "value" }));
 }
+test("exact key is always masked in network and embedded JSON", () => {
+  const apiKey = "AIza-example-private";
+  expect(redactUrl(`https://maps.test/?key=${apiKey}`)).toContain("key=***");
+  expect(redactBody(`key=${apiKey}`, "application/x-www-form-urlencoded")).toBe("key=***");
+  expect(redactJson({ key: "api-secret-value" })).toEqual({ key: MASK });
+  expect(redactJson({ key: "react-list-key" })).toEqual({ key: MASK });
+  expect(redactJson({ key: "ASIA123456EXAMPLE" })).toEqual({ key: MASK });
+  expect(redactBody('{"key":"api-secret-value"}', "application/json")).toBe('{"key":"***"}');
+});
+
+test("tokens field names are redacted while tokenizer metadata is preserved", () => {
+  expect(redactJson({ tokens: { access: "opaque" }, tokenizer: "sentencepiece" })).toEqual({ tokens: MASK, tokenizer: "sentencepiece" });
+});
+
 test("nested values and credentials", () => {
   const input = { items: [{ token: "abc", nested: ["eyJabc.def.ghi", "Bearer abc", "Basic xyz"] }] };
   expect(redactJson(input)).toEqual({ items: [{ token: MASK, nested: [MASK, "Bearer ***", "Basic ***"] }] });

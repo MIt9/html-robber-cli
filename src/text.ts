@@ -13,8 +13,25 @@ export function chooseFormat(f: Flags, env: Record<string, string | undefined>, 
   return tty ? "text" : "json";
 }
 
+const WAIT_KNOWN_FLAGS = new Set(["--json", "--text", "--url", "--el", "--net-idle", "--timeout", "--help", "-h"]);
 export function globalFlags(argv: string[]) {
-  return { json: argv.includes("--json"), text: argv.includes("--text"), rest: argv.filter((a) => a !== "--json" && a !== "--text") };
+  const isWait = argv.find((a) => !a.startsWith("-")) === "wait";
+  const rest: string[] = [];
+  let json = false, text = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--json") { json = true; continue; }
+    if (a === "--text") {
+      if (isWait && i + 1 < argv.length && !WAIT_KNOWN_FLAGS.has(argv[i + 1]!)) {
+        rest.push(a, argv[++i]!);
+      } else {
+        text = true;
+      }
+      continue;
+    }
+    rest.push(a);
+  }
+  return { json, text, rest };
 }
 
 const scalar = (v: unknown) => (v === null || v === undefined ? "-" : typeof v === "object" ? JSON.stringify(v) : String(v));
@@ -110,6 +127,7 @@ VIEWS.click = fmtDiff;
 VIEWS.fill = fmtDiff;
 VIEWS.submit = fmtDiff;
 VIEWS.upload = fmtDiff;
+VIEWS.wait = (r) => `Matched: ${(r.matched ?? []).join(", ")} (${r.elapsedMs}ms)\n${r.url ?? ""}`;
 VIEWS.find = (r) => [
   `Find ${JSON.stringify(r.intent)} · ${r.confident ? "confident" : "low confidence (showing up to 10)"} · laya: ${r.laya ? "true" : "false (text fallback)"}`,
   ...(r.matches?.length
