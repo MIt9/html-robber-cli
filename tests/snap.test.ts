@@ -7,11 +7,11 @@ import { join } from "node:path";
 const SNAP = {
   title: "Shop", url: "https://shop.test/login", text: "Welcome back", textLength: 12,
   elements: [
-    { id: "e1", role: "textbox", name: "Email", type: "email", value: "", locator: "#em" },
-    { id: "e2", role: "textbox", name: "Password", type: "password", value: "***", locator: 'role=textbox[name="Password"]' },
-    { id: "e3", role: "button", name: "Sign in", type: "submit", locator: 'role=button[name="Sign in"]' },
+    { id: "e1", role: "textbox", name: "Email", type: "email", value: "", locators: ["#em"] },
+    { id: "e2", role: "textbox", name: "Password", type: "password", value: "***", locators: ['role=textbox[name="Password"]'] },
+    { id: "e3", role: "button", name: "Sign in", type: "submit", locators: ['role=button[name="Sign in"]'] },
   ],
-  links: [{ id: "e4", text: "Forgot password?", href: "https://shop.test/forgot" }],
+  links: [{ id: "e4", text: "Forgot password?", href: "https://shop.test/forgot", locators: ['role=link[name="Forgot password?"]'] }],
   forms: [{ id: "f1", action: "https://shop.test/login", method: "post", fields: ["e1", "e2", "e3"], hidden: ["csrf"] }],
   unsupported: [{ kind: "canvas", size: "300x150" }],
 };
@@ -28,6 +28,34 @@ const tools = () => {
 const jobs = async (svc: any) => (await svc.run("queue", "list")).json.jobs as any[];
 
 describe("open / snap", () => {
+  test("text snapshots show selected file counts without exposing filenames", async () => {
+    const svc = await startSvc();
+    try {
+      const snapshot = { ...SNAP, elements: [
+        { id: "e1", role: "textbox", name: "Empty", type: "file", files: 0 },
+        { id: "e2", role: "textbox", name: "One", type: "file", files: 1 },
+        { id: "e3", role: "textbox", name: "Many", type: "file", files: 2 },
+      ] };
+      await pairedExt(svc, { tools: { snap: () => snapshot, open: () => snapshot } });
+      for (const args of [["snap", "--text"], ["open", "https://shop.test", "--text"]]) {
+        const r = await svc.run(...args);
+        expect(r.code).toBe(0);
+        expect(r.out).toContain('e1 textbox "Empty" file (0 files)');
+        expect(r.out).toContain('e2 textbox "One" file (1 file)');
+        expect(r.out).toContain('e3 textbox "Many" file (2 files)');
+      }
+    } finally { await svc.stop(); }
+  });
+
+  test("JSON help documents locator arrays on elements and links", async () => {
+    for (const command of ["open", "snap"]) {
+      const result = await cli([command, "--help", "--json"], { ROBBER_PORT: "49871" });
+      expect(result.code).toBe(0);
+      expect(result.json.output).toContain("elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}]");
+      expect(result.json.output).toContain("links:[{id, text, href, locators:string[]}]");
+    }
+  });
+
   test("open: normalised url goes to the extension as a read job; snapshot returned; readable text view", async () => {
     const svc = await startSvc();
     try {
@@ -124,9 +152,15 @@ describe("carried over from 02/02b", () => {
   test("missing extension folder: status, help and doctor say `robber extension install`", async () => {
     const env = { ROBBER_HOME: tmpDir(), ROBBER_PORT: String(await freePort()) };
     expect((await cli(["service", "status", "--text"], env)).out).toContain("robber extension install");
-    expect((await cli(["service", "status"], env)).json.extensionInstalled).toBe(false);
+    const missing = (await cli(["service", "status"], env)).json;
+    expect(missing.extensionInstalled).toBe(false);
+    expect(missing.extensionInstallHint).toContain("robber extension install");
     expect((await cli(["--help", "--text"], env)).out).toContain("robber extension install");
     const d = (await cli(["doctor"], env)).json.checks.find((c: any) => c.name === "extension files");
     expect(d.detail).toContain("robber extension install");
+    expect((await cli(["extension", "install"], env)).code).toBe(0);
+    const installed = (await cli(["service", "status"], env)).json;
+    expect(installed.extensionInstalled).toBe(true);
+    expect(installed.extensionInstallHint).toBeUndefined();
   });
 });

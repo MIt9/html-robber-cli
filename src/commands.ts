@@ -25,7 +25,10 @@ const ID_ARG: Arg = { name: "id", description: "Job id (from `robber queue list`
 const STATES = ["queued", "running", "done", "failed", "cancelled", "unverified"] as const;
 const queue = (p: object) => rpc("queue", p, live(loadCfg())); // the running port, even after `config set port`
 const tool = (name: string, args: object) => rpc("call", { tool: name, args }, live(loadCfg()));
-const withExtFolder = async (s: any) => ({ ...s, extensionInstalled: folderState(loadCfg().dir).installed });
+const withExtFolder = async (s: any) => {
+  const extensionInstalled = folderState(loadCfg().dir).installed;
+  return { ...s, extensionInstalled, ...(!extensionInstalled && { extensionInstallHint: "Run `robber extension install`." }) };
+};
 
 // http(s) only: javascript:, file:, chrome: never reach the browser. Bare `host/path` gets https://.
 export function normUrl(raw: string) {
@@ -37,7 +40,7 @@ export function normUrl(raw: string) {
 }
 const FULL: Opt = { type: "boolean", description: "No truncation: whole main text, all elements and links" };
 
-const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, locator}], links:[{id, text, href}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], omitted?}";
+const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], omitted?}";
 
 export const COMMANDS: Record<string, Cmd> = {
   open: {
@@ -70,7 +73,7 @@ export const COMMANDS: Record<string, Cmd> = {
   },
   "service status": {
     description: "Show whether the service runs, its port, version and extension connection",
-    sideEffect: "none", output: "{running, port, version, connected, ...}; portInUse:true when a foreign process holds the port", examples: ["robber service status"],
+    sideEffect: "none", output: "{running, port, version, connected, extensionInstalled, extensionInstallHint?, ...}; portInUse:true when a foreign process holds the port", examples: ["robber service status"],
     run: async () => withExtFolder(await serviceCommand("status")),
   },
   "service run": {

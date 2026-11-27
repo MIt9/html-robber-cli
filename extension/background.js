@@ -14,7 +14,7 @@ const GROUP = 'robber';
 const toolError = (code, message) => Object.assign(new Error(message), { code });
 
 async function robberTab() {
-  const { robber_tabId: id } = await chrome.storage.local.get('robber_tabId');
+  const { robber_tabId: id } = await chrome.storage.session.get('robber_tabId');
   const tab = id != null && await chrome.tabs.get(id).catch(() => null);
   if (!tab) throw toolError('NO_TAB', id == null ? 'robber has no tab yet' : 'the robber tab was closed');
   return tab;
@@ -23,21 +23,24 @@ async function robberTab() {
 // Reuse robber's tab while it sits in the robber group (never a tab attached with --tab active); else a new background
 // tab in the focused window, grouped into that window's robber group.
 async function groupTab() {
-  const { robber_ownedTabId: ownedId } = await chrome.storage.local.get('robber_ownedTabId');
-  const cur = ownedId != null ? await chrome.tabs.get(ownedId).catch(() => null) : await robberTab().catch(() => null);
+  const { robber_ownedTabId: ownedId } = await chrome.storage.session.get('robber_ownedTabId');
+  const cur = ownedId != null ? await chrome.tabs.get(ownedId).catch(() => null) : null;
   const g = cur && cur.groupId !== -1 && await chrome.tabGroups.get(cur.groupId).catch(() => null);
   if (g?.title === GROUP) return cur;
-  let tab;
+  let tab, created = false;
   try {
-    tab = cur && ownedId === cur.id && cur.groupId === -1 ? cur : await chrome.tabs.create({ url: 'about:blank', active: false });
-    await chrome.storage.local.set({ robber_ownedTabId: tab.id });
+    if (cur && ownedId === cur.id && cur.groupId === -1) tab = cur;
+    else { tab = await chrome.tabs.create({ url: 'about:blank', active: false }); created = true; }
+    await chrome.storage.session.set({ robber_ownedTabId: tab.id });
     const [own] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
     if (own) await chrome.tabs.group({ tabIds: tab.id, groupId: own.id });
     else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: tab.id }), { title: GROUP, color: 'grey' });
     return tab;
   } catch (e) {
-    if (tab?.id != null) await chrome.tabs.remove(tab.id).catch(() => {});
-    await chrome.storage.local.remove('robber_ownedTabId');
+    if (created && tab?.id != null) {
+      await chrome.tabs.remove(tab.id).catch(() => {});
+      await chrome.storage.session.remove('robber_ownedTabId');
+    }
     throw toolError('NO_TAB', `cannot create robber tab: ${e?.message ?? e}`);
   }
 }
@@ -45,13 +48,18 @@ async function groupTab() {
 // Resolves on the first 'complete' after a 'loading' (so a stale 'complete' of the previous page does not count), or after ms.
 // ponytail: fixed cap + settle; a hash-only navigation waits the full cap. `wait --net-idle` is a later ticket.
 function loaded(tabId, ms = 30000) {
-  return new Promise((resolve) => {
+  let cancel;
+  const promise = new Promise((resolve) => {
     let loading = false;
-    const end = () => { clearTimeout(t); chrome.tabs.onUpdated.removeListener(on); resolve(); };
+    const end = (closed = false) => { clearTimeout(t); chrome.tabs.onUpdated.removeListener(on); chrome.tabs.onRemoved?.removeListener(onRemoved); resolve(closed); };
     const on = (id, info) => { if (id !== tabId) return; if (info.status === 'loading') loading = true; else if (info.status === 'complete' && loading) end(); };
+    const onRemoved = (id) => { if (id === tabId) end(true); };
     const t = setTimeout(end, ms);
     chrome.tabs.onUpdated.addListener(on);
+    chrome.tabs.onRemoved?.addListener(onRemoved);
+    cancel = () => end();
   });
+  return { promise, cancel };
 }
 
 async function snapTab(tabId, full) {
@@ -73,13 +81,17 @@ const TOOLS = {
     if (mode === 'active') {
       [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab) throw toolError('NO_TAB', 'no active tab');
-      await chrome.storage.local.set({ robber_tabId: tab.id });
+      await chrome.storage.session.set({ robber_tabId: tab.id });
       return snapTab(tab.id, full);
     } else tab = await groupTab();
-    await chrome.storage.local.set({ robber_tabId: tab.id });
+    await chrome.storage.session.set({ robber_tabId: tab.id });
     const wait = loaded(tab.id);
-    await chrome.tabs.update(tab.id, { url });
-    await wait;
+    try { await chrome.tabs.update(tab.id, { url }); } catch (e) {
+      wait.cancel();
+      if (!await chrome.tabs.get(tab.id).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+      throw e;
+    }
+    if (await wait.promise) throw toolError('NO_TAB', 'the robber tab was closed');
     await new Promise((r) => setTimeout(r, 500)); // let SPAs render
     return snapTab(tab.id, full);
   },
@@ -142,7 +154,11 @@ function reconnect() {
 
 chrome.alarms.create('robber_keepalive', { periodInMinutes: 0.5 }); // reconnect loop; the service pings every 20 s while connected
 chrome.alarms.onAlarm.addListener(connect);
-chrome.runtime.onStartup.addListener(connect);
+chrome.runtime.onStartup.addListener(async () => {
+  // Remove legacy persistent IDs; session storage already clears live tab IDs at browser restart.
+  await chrome.storage.local.remove(['robber_tabId', 'robber_ownedTabId']);
+  connect();
+});
 chrome.runtime.onInstalled.addListener(connect);
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (sender.id !== chrome.runtime.id) return;

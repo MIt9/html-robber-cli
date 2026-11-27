@@ -8,7 +8,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
 
   function snap() {
     const TEXT_MAX = 2000, MAX_ELEMENTS = 300, MAX_LINKS = 100, NAME_MAX = 80, VALUE_MAX = 200, URL_MAX = 500;
-    const full = !!opts.full, COLLECT_MAX = (MAX_ELEMENTS + MAX_LINKS) * 2; // names/visibility are computed for this many candidates at most
+    const full = !!opts.full; // keep bounded independent pools so link-heavy pages cannot starve controls
 
     // Native accessors from the prototypes: a page can shadow own properties of <form> and document (named-property
     // clobbering, e.g. <input name="action"> turns the form's action property into that input) and that also works in the isolated world.
@@ -20,7 +20,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       throw new Error(`no native ${name}`);
     };
     const E = win.Element.prototype, N = win.Node.prototype, D = win.Document.prototype, DF = win.DocumentFragment.prototype, F = win.HTMLFormElement.prototype;
-    const nodeType = nat(N, 'nodeType'), parentNode = nat(N, 'parentNode'), rootOf = nat(N, 'getRootNode'), textOf = nat(E, 'textContent'), contains = nat(N, 'contains');
+    const nodeType = nat(N, 'nodeType'), parentNode = nat(N, 'parentNode'), firstChild = nat(N, 'firstChild'), nextSibling = nat(N, 'nextSibling'), textData = nat(win.CharacterData.prototype, 'data'), ownerDocument = nat(N, 'ownerDocument'), rootOf = nat(N, 'getRootNode'), textOf = nat(E, 'textContent'), contains = nat(N, 'contains');
     const closest = nat(E, 'closest'), tagName = nat(E, 'tagName'), localName = nat(E, 'localName'), attr = nat(E, 'getAttribute'), hasAttr = nat(E, 'hasAttribute'), shadow = nat(E, 'shadowRoot'), matches = nat(E, 'matches');
     const tag = (el) => tagName(el).toUpperCase(); // XHTML documents report lowercase
     const by = (fe, fd, ff) => (n, ...a) => { const t = nodeType(n); return (t === 1 ? fe : t === 9 ? fd : ff)(n, ...a); };
@@ -45,7 +45,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     const maskParams = (sp) => { let hit = false; for (const [k, v] of [...sp]) if (SECRET_KEY.test(k) || JWT.test(v)) { sp.set(k, '***'); hit = true; } return hit; };
     function redactUrl(u) {
       let x;
-      try { x = new URL(String(u)); } catch { return clean(u, URL_MAX); }
+      try { x = new URL(String(u)); } catch { return '[invalid URL]'; }
       if (x.password) x.password = '***';
       const sp = new URLSearchParams(x.search);
       if (maskParams(sp)) x.search = sp.toString();
@@ -71,7 +71,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       if (t === 'INPUT') { const ty = (el.type || 'text').toLowerCase(); return ty === 'hidden' ? null : INPUT_ROLE[ty] || 'textbox'; }
       if (t === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
       if (t === 'TEXTAREA') return 'textbox';
-      const ce = attr(el, 'contenteditable'); // the editing host only, not every node inside it
+      const ce = attr(el, 'contenteditable')?.toLowerCase(); // the editing host only, not every node inside it
       if (ce === '' || ce === 'true' || ce === 'plaintext-only') return 'textbox';
       return null;
     }
@@ -82,23 +82,71 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     function nameOf(el, role) {
       const root = rootOf(el);
       const ids = (attr(el, 'aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      if (ids.length) { const t = clean(ids.map((id) => { const n = byId(root, id) || byId(doc, id); return n ? textOf(n) : ''; }).join(' '), 200); if (t) return t; }
+      if (ids.length) { const t = clean(ids.map((id) => { const n = byId(root, id) || byId(doc, id); return n ? safeText(n) : ''; }).join(' '), 200); if (t) return t; }
       const a = clean(attr(el, 'aria-label'), 200); if (a) return a;
-      if (el.labels?.length) { const t = clean([...el.labels].map((l) => (contains(l, el) ? textOf(l).replace(textOf(el), '') : textOf(l))).join(' '), 200); if (t) return t; }
-      if (tag(el) === 'INPUT' && ['submit', 'reset', 'button'].includes(el.type)) return clean(el.value || (el.type === 'reset' ? 'Reset' : el.type === 'submit' ? 'Submit' : ''), 200);
+      if (el.labels?.length) { const t = clean([...el.labels].map((l) => (contains(l, el) ? safeText(l, false, el) : safeText(l))).join(' '), 200); if (t) return t; }
+      if (tag(el) === 'INPUT' && ['submit', 'reset', 'button'].includes(el.type)) return secret(el) ? '' : clean(el.value || (el.type === 'reset' ? 'Reset' : el.type === 'submit' ? 'Submit' : ''), 200);
       const img = qsa(el, 'img[alt]')[0];
       const alt = clean(attr(el, 'alt') || (img ? attr(img, 'alt') : ''), 200);
       if (tag(el) === 'INPUT' && alt) return alt;
-      if (!FIELD_ROLES.has(role)) { const t = clean(textOf(el), 200); if (t || alt) return t || alt; }
+      if (!FIELD_ROLES.has(role)) { const t = clean(safeText(el), 200); if (t || alt) return t || alt; }
       return clean(attr(el, 'title') || attr(el, 'placeholder'), 200);
     }
     const SECRET_AC = /^(cc-|one-time-code$|current-password$|new-password$)/;
-    const SECRET_WORDS = new Set(['otp', 'pin', 'ssn', 'csc', 'cvv', 'cvv2', 'cvc', 'cvc2', 'cvn', 'pwd', 'pass', 'passwd', 'password', 'passcode', 'secret', 'token', 'ccnum']);
+    const SECRET_WORDS = new Set(['otp', 'pin', 'ssn', 'csc', 'cvv', 'cvv2', 'cvc', 'cvc2', 'cvn', 'pwd', 'pass', 'passwd', 'password', 'passcode', 'secret', 'token', 'ccnum', 'key', 'csrf', 'xsrf', 'session', 'sid', 'auth', 'authorization', 'card', 'pan']);
+    const SECRET_KEYS = new Set('password passwd pwd pass secret token accesstoken refreshtoken idtoken apikey key csrf xsrf authenticitytoken session sessionid sid auth authorization card creditcard cardnumber ccnumber cc pan cvv cvc cvv2 ssn otp pin'.split(' '));
     function secret(el) {
       if ((el.type || '').toLowerCase() === 'password') return true;
       if ((attr(el, 'autocomplete') || '').toLowerCase().split(/\s+/).some((t) => SECRET_AC.test(t))) return true;
       const s = `${attr(el, 'name') || ''} ${attr(el, 'id') || ''}`;
-      return s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).some((w) => SECRET_WORDS.has(w)) || /passw|pwd|secret|token|security.?code|card.?num|ccnum/i.test(s);
+      return [attr(el, 'name'), attr(el, 'id')].some((key) => key && SECRET_KEYS.has(key.toLowerCase().replace(/[_-]/g, ''))) || s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).some((w) => SECRET_WORDS.has(w)) || /passw|pwd|secret|token|security.?code|card.?num|ccnum|api[_ -]?key|credit[_ -]?card/i.test(s);
+    }
+    function sensitiveTextRoot(el) {
+      const ce = (attr(el, 'contenteditable') || '').toLowerCase();
+      return (CONTROLS.has(tag(el)) || FIELD_ROLES.has(roleOf(el)) || (hasAttr(el, 'contenteditable') && (ce === '' || ce === 'true' || ce === 'plaintext-only'))) && secret(el);
+    }
+    // Extract text without sensitive form controls. This also protects labels and aria-labelledby
+    // references, which can contain a textarea's default value as a descendant text node.
+    function safeText(root, visibleOnly = false, exclude = null) {
+      const chunks = [], stack = [root];
+      let removed = false;
+      for (let p = root; p && nodeType(p) === 1; p = parentNode(p)) if (sensitiveTextRoot(p)) return '';
+      while (stack.length) {
+        const n = stack.pop();
+        if (n === null) { chunks.push(' '); continue; }
+        if (n === exclude) { removed = true; continue; }
+        const type = nodeType(n);
+        if (type === 3) {
+          let value = textData(n) || '';
+          if (!value) continue;
+          if (visibleOnly) {
+            const style = win.getComputedStyle(parentNode(n));
+            if (style.visibility === 'hidden' || style.visibility === 'collapse') continue;
+            if (style.textTransform === 'uppercase') value = value.toUpperCase();
+            else if (style.textTransform === 'lowercase') value = value.toLowerCase();
+            else if (style.textTransform === 'capitalize') {
+              // Inline markup does not introduce a word boundary: "hel<span>lo</span>" is one word.
+              const prev = chunks.length ? chunks[chunks.length - 1].slice(-1) : '';
+              value = (prev + value).replace(/(^|[^\p{L}\p{N}_])(\p{L})/gu, (_, boundary, letter) => boundary + letter.toUpperCase()).slice(prev.length);
+            }
+          }
+          chunks.push(value);
+          continue;
+        }
+        if (type !== 1) continue;
+        const t = tag(n);
+        if (sensitiveTextRoot(n)) { removed = true; chunks.push(' '); continue; }
+        if (visibleOnly) {
+          if (SKIP.has(t) || hasAttr(n, 'hidden')) continue;
+          const style = win.getComputedStyle(n);
+          if (style.display === 'none') continue;
+          if (t === 'BR' || /^(block|list-item|table|table-row|table-cell|flex|grid|flow-root)$/.test(style.display) || (!style.display && (t === 'TD' || t === 'TH'))) { chunks.push(' '); stack.push(null); }
+        }
+        const children = [];
+        for (let child = firstChild(n); child; child = nextSibling(child)) children.push(child);
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+      }
+      return removed || visibleOnly ? chunks.join('') : textOf(root);
     }
     function valueOf(el, role) {
       if (role === 'checkbox' || role === 'radio' || role === 'switch') return undefined;
@@ -127,7 +175,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     // `scope` = path of the shadow host / iframe chain; the role form needs none (a resolver searches all roots).
     function locatorsOf(el, role, name, scope) {
       const root = rootOf(el), out = [];
-      if (role && name && name.length <= NAME_MAX && roleNames.get(`${role}|${name}`) === 1) out.push(`role=${role}[name=${JSON.stringify(name)}]`);
+      if (!skippedEls && (role !== 'link' || !skippedLinks) && role && name && name.length <= NAME_MAX && roleNames.get(`${role}|${name}`) === 1) out.push(`role=${role}[name=${JSON.stringify(name)}]`);
       const tid = attr(el, 'data-testid');
       if (tid && count(root, `[data-testid="${esc(tid)}"]`) === 1) out.push(join(scope, `[data-testid="${esc(tid)}"]`));
       const id = attr(el, 'id');
@@ -136,12 +184,21 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       return out.map(strip);
     }
 
+    function linkHref(el, role) {
+      if (role !== 'link') return null;
+      let href = null;
+      if (typeof el.href === 'string' && /^(https?|mailto|tel):/i.test(el.href)) href = el.href;
+      else if (isSvgLink(el)) { try { href = new URL(attr(el, 'href') || attr(el, 'xlink:href'), ownerDocument(el).baseURI).href; } catch { /* bad url */ } }
+      return href && /^(https?|mailto|tel):/i.test(href) ? href : null;
+    }
+
     // ---- walk: document order, into open shadow roots and same-origin iframes; explicit stack (no recursion limit) ----
-    const found = [], unsupported = [], hiddenByForm = new Map(), forms = [], roleNames = new Map();
-    let skippedEls = 0, skippedLinks = 0, main = null;
+    const found = [], unsupported = [], hiddenByForm = new Map(), forms = [], roleNames = new Map(), secretTextControls = [], collectedHrefs = new Set();
+    let skippedEls = 0, skippedLinks = 0, collectedEls = 0, collectedLinks = 0, main = null;
     function visit(el, scope) {
       const t = tag(el);
       if (!scope && !main && (t === 'MAIN' || attr(el, 'role') === 'main')) main = el;
+      if (!scope && sensitiveTextRoot(el)) secretTextControls.push(el);
       if (t === 'INPUT' && (el.type || '').toLowerCase() === 'hidden') {
         const n = attr(el, 'name');
         if (el.form && n) hiddenByForm.set(el.form, [...(hiddenByForm.get(el.form) || []), clean(n, NAME_MAX)]);
@@ -150,10 +207,20 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       if (t === 'FORM') forms.push(el);
       const role = roleOf(el);
       if (!role) return;
-      if (!full && found.length >= COLLECT_MAX) { if (role === 'link') skippedLinks++; else skippedEls++; return; }
+      const href = linkHref(el, role), isLink = !!href;
+      if (isLink && collectedHrefs.has(href)) {
+        if (visible(el)) {
+          const name = nameOf(el, role), key = `${role}|${name}`;
+          roleNames.set(key, (roleNames.get(key) || 0) + 1);
+        }
+        return;
+      }
+      if (!full && (isLink ? collectedLinks >= MAX_LINKS * 2 : collectedEls >= MAX_ELEMENTS * 2)) { if (isLink) skippedLinks++; else skippedEls++; return; }
       if (!visible(el)) return;
       const name = nameOf(el, role);
-      found.push({ el, role, name, scope });
+      found.push({ el, role, name, scope, href });
+      if (isLink) collectedHrefs.add(href);
+      if (isLink) collectedLinks++; else collectedEls++;
       roleNames.set(`${role}|${name}`, (roleNames.get(`${role}|${name}`) || 0) + 1);
     }
     const stack = [[docEl(doc), '']];
@@ -181,11 +248,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     const refs = new Map(), elements = [], links = [], seenHref = new Set();
     let n = 0, linksTotal = 0, elementsTotal = 0;
     for (const f of found) {
-      const { el, role, name } = f, t = tag(el);
-      let href = null;
-      if (role === 'link' && typeof el.href === 'string' && /^(https?|mailto|tel):/i.test(el.href)) href = el.href;
-      else if (role === 'link' && isSvgLink(el)) { try { href = new URL(attr(el, 'href') || attr(el, 'xlink:href'), doc.baseURI).href; } catch { /* bad url */ } }
-      if (href && !/^(https?|mailto|tel):/i.test(href)) href = null;
+      const { el, role, name, href } = f, t = tag(el);
       if (href) {
         if (seenHref.has(href)) continue;
         seenHref.add(href);
@@ -203,7 +266,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       if (type && type !== 'text') e.type = clean(type, 20);
       const v = valueOf(el, role);
       if (v !== undefined) e.value = v;
-      if (type === 'file') e.files = el.files ? el.files.length : 0; // presence only: no file names
+      if (t === 'INPUT' && type === 'file') e.files = el.files ? el.files.length : 0; // presence only: no file names
       if (role === 'checkbox' || role === 'radio' || role === 'switch') e.checked = typeof el.checked === 'boolean' ? el.checked : attr(el, 'aria-checked') === 'true';
       if (matches(el, ':disabled') || (CONTROLS.has(t) && closest(el, 'fieldset[disabled]')) || attr(el, 'aria-disabled') === 'true') e.disabled = true; // ponytail: ignores the first-<legend> exception
       e.locators = locatorsOf(el, role, name, f.scope);
@@ -219,7 +282,9 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     });
 
     main ||= body(doc);
-    const text = clean(main ? main.innerText ?? textOf(main) : '');
+    // Do not rely on string replacement: CSS can transform rendered sensitive text.
+    const hasSecretText = main && secretTextControls.some((el) => contains(main, el));
+    const text = clean(main ? (hasSecretText ? safeText(main, true) : main.innerText ?? textOf(main)) : '');
     const snap = { title: clean(docTitle(doc), 300), url: redactUrl(docUrl(doc)), text: full ? text : text.slice(0, TEXT_MAX), textLength: text.length };
     if (!full && text.length > TEXT_MAX) snap.truncated = true;
     Object.assign(snap, { elements, links, forms: formsOut, unsupported });

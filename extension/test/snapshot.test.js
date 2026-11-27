@@ -16,6 +16,80 @@ async function page(html, url = "https://shop.test/login") {
 }
 const byName = (s, name) => s.elements.find((e) => e.name === name);
 
+test("file counts appear only on file inputs", async () => {
+  const w = await page('<main><label>Upload <input type="file"></label><button type="file">Continue</button></main>');
+  const s = snapshotPage({}, w);
+  expect(s.error).toBeUndefined();
+  expect(byName(s, "Upload")?.files).toBe(0);
+  const button = byName(s, "Continue");
+  expect(button).toBeDefined();
+  expect(button).not.toHaveProperty("files");
+});
+
+test("duplicate links do not exhaust the compact link budget", async () => {
+  const repeated = '<a href="/same">Same</a>'.repeat(200);
+  const w = await page(`<main>${repeated}<a href="/unique">Unique</a></main>`);
+  const s = snapshotPage({}, w);
+  expect(s.links.map((link) => link.href)).toContain("https://shop.test/unique");
+});
+
+test("API keys and card numbers in named fields never appear in the snapshot", async () => {
+  const w = await page('<main><input name="api_key" value="my-api-value-946"><input name="cc_number" value="5555666677778888"></main>');
+  const s = snapshotPage({}, w);
+  const json = JSON.stringify(s);
+  expect(json).not.toContain("my-api-value-946");
+  expect(json).not.toContain("5555666677778888");
+});
+
+test("credit_card and creditCard field values never appear in snapshot JSON", async () => {
+  const w = await page('<main><input name="credit_card" value="private-card-one"><input name="creditCard" value="private-card-two"></main>');
+  const s = snapshotPage({ full: true }, w);
+  const json = JSON.stringify(s);
+  expect(json).not.toContain("private-card-one");
+  expect(json).not.toContain("private-card-two");
+});
+
+test("prefixed sensitive field names never expose their values", async () => {
+  const w = await page('<main><input name="my_api_key" value="private-api-prefixed"><input name="user_credit_card" value="private-card-prefixed"></main>');
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  const json = JSON.stringify(s);
+  expect(json).not.toContain("private-api-prefixed");
+  expect(json).not.toContain("private-card-prefixed");
+});
+
+test("composed key, session, CSRF, auth and PAN names do not expose field values", async () => {
+  const w = await page(`<main>
+    <input name="stripe_key" value="private-stripe-value">
+    <input name="user_session_id" value="private-session-value">
+    <input name="csrf_field" value="private-csrf-value">
+    <input name="auth_code" value="private-auth-value">
+    <input name="card_pan" value="private-pan-value">
+  </main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  const json = JSON.stringify(s);
+  for (const value of ["private-stripe-value", "private-session-value", "private-csrf-value", "private-auth-value", "private-pan-value"]) {
+    expect(json).not.toContain(value);
+  }
+});
+
+test("invalid iframe and form URLs never expose secret query values", async () => {
+  const w = await page('<main><iframe src="http://[invalid/?token=private-iframe-token"></iframe><form action="http://[invalid/?token=private-form-token"><input name="user"></form></main>');
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  const json = JSON.stringify(s);
+  expect(json).not.toContain("private-iframe-token");
+  expect(json).not.toContain("private-form-token");
+});
+
+test("wrapping label preserves text that overlaps textarea value", async () => {
+  const w = await page('<label>highlight <textarea>hi</textarea></label>');
+  const s = snapshotPage({}, w);
+  const textarea = s.elements.find((element) => element.role === "textbox");
+  expect(textarea?.name).toBe("highlight");
+});
+
 test("title, url, main text truncated to ~2k unless full", async () => {
   const w = await page(`<title>Shop</title><nav>Menu</nav><main><h1>Welcome</h1><p>${"word ".repeat(1000)}</p></main>`);
   const s = snapshotPage({}, w);
@@ -70,6 +144,125 @@ test("password, card and hidden values never returned", async () => {
   expect(s.forms[0].fields).toHaveLength(4);
 });
 
+test("secret textarea default text is never exposed in snapshot text", async () => {
+  const w = await page(`<main>Welcome <textarea name="secret" aria-label="Secret">textarea-sensitive-value</textarea> end</main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(byName(s, "Secret").value).toBe("***");
+  expect(JSON.stringify(s)).not.toContain("textarea-sensitive-value");
+  expect(s.text).toContain("Welcome");
+  expect(s.text).toContain("end");
+});
+
+test("table cells remain separated in main text when a secret field is present", async () => {
+  const w = await page('<main><input type="password" value="private-password"><table><tr><td>First</td><td>Second</td></tr></table></main>');
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(s.text).toMatch(/First\s+Second/);
+  expect(JSON.stringify(s)).not.toContain("private-password");
+});
+
+test("secret textarea text is not exposed through accessible names", async () => {
+  const w = await page(`<main>
+    <label id="label">Label <textarea name="secret">private-textarea-content</textarea></label>
+    <button aria-labelledby="label">Action</button>
+    <button>Nested <textarea name="token">private-nested-content</textarea></button>
+  </main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(JSON.stringify(s)).not.toContain("private-textarea-content");
+  expect(JSON.stringify(s)).not.toContain("private-nested-content");
+});
+
+test("secret contenteditable text is not exposed in main text or accessible names", async () => {
+  const w = await page(`<main><div id="otp" contenteditable="true">private-contenteditable-otp</div><div name="token" id="token" contenteditable="true">private-contenteditable-token</div><button aria-labelledby="otp token">Confirm</button></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(JSON.stringify(s)).not.toContain("private-contenteditable-otp");
+  expect(JSON.stringify(s)).not.toContain("private-contenteditable-token");
+});
+
+test("secret ARIA textbox text is not exposed in main text or accessible names", async () => {
+  const w = await page(`<main><div role="textbox" id="otp">private-aria-otp</div><button aria-labelledby="otp">Confirm</button></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(JSON.stringify(s)).not.toContain("private-aria-otp");
+});
+
+test("secret button text is not exposed when it is the only secret control", async () => {
+  const w = await page(`<main><p>Welcome</p><button id="token">private-button-token</button></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(s.text).toContain("Welcome");
+  expect(JSON.stringify(s)).not.toContain("private-button-token");
+});
+
+test("secret submit input value does not appear in accessible name or locator", async () => {
+  const w = await page(`<input type="submit" name="token" value="private-submit-value">`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(JSON.stringify(s)).not.toContain("private-submit-value");
+});
+
+test("aria-labelledby targeting an option inside a secret select does not expose its text", async () => {
+  const w = await page(`<select name="secret"><option id="secret-option">private-option-value</option></select><button aria-labelledby="secret-option">Action</button>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.error).toBeUndefined();
+  expect(JSON.stringify(s)).not.toContain("private-option-value");
+});
+
+test("redacting textarea preserves adjacent inline text boundaries", async () => {
+  const w = await page(`<main><span>Before</span><textarea name="secret">private-content</textarea><span>After</span></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.text).toContain("Before");
+  expect(s.text).toContain("After");
+  expect(s.text).not.toContain("private-content");
+  expect(s.text).not.toContain("BeforeAfter");
+});
+
+test("redacting textarea preserves boundaries between surrounding blocks", async () => {
+  const w = await page(`<main><p>First</p><p>Before</p><textarea name="secret">private-content</textarea><p>After</p><p>Last</p></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.text).toMatch(/First\s+Before\s+After\s+Last/);
+  expect(JSON.stringify(s)).not.toContain("private-content");
+});
+
+test("main text includes a visible descendant of a visibility-hidden ancestor when redacting", async () => {
+  const w = await page(`<main><div style="visibility:hidden">Hidden<span style="visibility:visible">Restored</span></div><textarea name="secret">private-content</textarea></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.text).toContain("Restored");
+  expect(s.text).not.toContain("Hidden");
+  expect(JSON.stringify(s)).not.toContain("private-content");
+});
+
+test("main text preserves CSS text-transform while redacting", async () => {
+  const w = await page(`<main><span style="text-transform:uppercase">Important</span><textarea name="secret">private-content</textarea></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.text).toContain("IMPORTANT");
+  expect(JSON.stringify(s)).not.toContain("private-content");
+});
+
+test("capitalize respects word boundaries across inline nodes while redacting", async () => {
+  const w = await page(`<main><span style="text-transform:capitalize">hel<span>lo</span></span><textarea name="secret">private-content</textarea></main>`);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.text).toBe("Hello");
+  expect(JSON.stringify(s)).not.toContain("private-content");
+});
+
+test("capitalize preserves word boundaries across an empty text node while redacting", async () => {
+  const w = await page(`<main><span style="text-transform:capitalize">hel<span>lo</span></span><textarea name="secret">private-content</textarea></main>`);
+  const outer = w.document.querySelector("main > span");
+  outer.insertBefore(w.document.createTextNode(""), outer.querySelector("span"));
+  const s = snapshotPage({ full: true }, w);
+  expect(s.text).toBe("Hello");
+  expect(JSON.stringify(s)).not.toContain("private-content");
+});
+
+test("contenteditable attribute values are case-insensitive", async () => {
+  const w = await page('<main><div contenteditable="TRUE" aria-label="Editor">Draft</div></main>');
+  const s = snapshotPage({}, w);
+  expect(byName(s, "Editor")).toMatchObject({ role: "textbox" });
+});
+
 test("links: deduped by href, absolute, with ids; javascript: links are elements", async () => {
   const w = await page(`<a href="/a">A</a><a href="/a">A again</a><a href="https://x.test/">X</a><a href="javascript:void 0">Menu</a>`);
   const s = snapshotPage({}, w);
@@ -95,6 +288,55 @@ test("locator priority: unique role+name, then data-testid, then id, then CSS pa
   expect(closes[2]).toBe("body > div > span > button");
   // the CSS path really points at that element
   expect(w.document.querySelector(closes[2]).textContent).toBe("Close");
+});
+
+test("role locator is not offered when a duplicate lies beyond the collection limit", async () => {
+  const w = await page(`<button id="first">Repeated</button>${Array.from({ length: 799 }, (_, i) => `<button>Other ${i}</button>`).join("")}<button>Repeated</button>`);
+  const s = snapshotPage({}, w);
+  expect(byName(s, "Repeated").locators).not.toContain('role=button[name="Repeated"]');
+  expect(byName(s, "Repeated").locators[0]).toBe("#first");
+});
+
+test("link-heavy pages retain a unique button role locator", async () => {
+  const links = Array.from({ length: 201 }, (_, i) => `<a href="/item-${i}">Item ${i}</a>`).join("");
+  const w = await page(`<main>${links}<button>Checkout</button></main>`);
+  const s = snapshotPage({}, w);
+  expect(s.omitted.links).toBeGreaterThan(0);
+  expect(byName(s, "Checkout").locators).toContain('role=button[name="Checkout"]');
+});
+
+test("button role locator is withheld when a matching button is skipped", async () => {
+  const buttons = Array.from({ length: 600 }, (_, i) => `<button>Other ${i}</button>`).join("");
+  const w = await page(`<main><button id="first">Checkout</button>${buttons}<button>Checkout</button></main>`);
+  const s = snapshotPage({}, w);
+  expect(s.omitted.elements).toBeGreaterThan(0);
+  expect(byName(s, "Checkout").locators).not.toContain('role=button[name="Checkout"]');
+});
+
+test("link role locator is withheld when a matching non-navigation link is skipped", async () => {
+  const buttons = Array.from({ length: 600 }, (_, i) => `<button>Other ${i}</button>`).join("");
+  const w = await page(`<main><a href="/checkout">Checkout</a>${buttons}<span role="link">Checkout</span></main>`);
+  const s = snapshotPage({}, w);
+  expect(s.omitted.elements).toBeGreaterThan(0);
+  expect(s.links.find((link) => link.text === "Checkout").locators).not.toContain('role=link[name="Checkout"]');
+});
+
+test("many links do not hide a later interactive button", async () => {
+  const w = await page(`${Array.from({ length: 800 }, (_, i) => `<a href="/p${i}">Link ${i}</a>`).join("")}<button>Checkout</button>`);
+  const s = snapshotPage({}, w);
+  expect(byName(s, "Checkout")).toMatchObject({ role: "button" });
+});
+
+test("many non-navigable links do not hide a later ordinary link", async () => {
+  const w = await page(`${Array.from({ length: 200 }, (_, i) => `<a href="javascript:void(0)">Menu ${i}</a>`).join("")}<a href="/checkout">Checkout</a>`);
+  const s = snapshotPage({}, w);
+  expect(s.links.find((link) => link.text === "Checkout")?.href).toBe("https://shop.test/checkout");
+});
+
+test("relative SVG links in a same-origin iframe use that document's base URL", async () => {
+  const w = await page(`<iframe srcdoc='<base href="https://shop.test/frame/"><svg><a href="next">Next</a></svg>'></iframe>`);
+  const s = snapshotPage({}, w);
+  expect(s.links.find((link) => link.text === "Next")?.href).toBe("https://shop.test/frame/next");
 });
 
 test("open shadow DOM and same-origin iframes included; cross-origin iframe, canvas, closed shadow are markers", async () => {
