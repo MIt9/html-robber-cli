@@ -53,6 +53,13 @@ const saveSecret = (f: string, s: string) => { const tmp = `${f}.tmp`; rm(tmp); 
 // testWrite (side effect) exists only with ROBBER_TEST_TOOLS=1 for the test suite; no command calls it.
 const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   ping: { kind: "read", timeout: 10_000 },
+  tabsList: { kind: "read", timeout: 20_000 },
+  selectTab: { kind: "read", timeout: 20_000 },
+  sessionCheck: { kind: "read", timeout: 20_000 },
+  inventory: { kind: "read", timeout: 20_000 },
+  tableRead: { kind: "read", timeout: 20_000 },
+  formInspect: { kind: "read", timeout: 20_000 },
+  verify: { kind: "read", timeout: 20_000 },
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
   snap: { kind: "read", timeout: 20_000 },
   data: { kind: "read", timeout: 20_000 },

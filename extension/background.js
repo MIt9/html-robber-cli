@@ -1,6 +1,6 @@
 // robber bridge: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
 // Handshake, pairing and the "run nothing for an unproven service" gate live in protocol.js (unit-tested).
-importScripts('protocol.js', 'snapshot.js', 'actions.js', 'halt.js', 'wait.js');
+importScripts('protocol.js', 'snapshot.js', 'actions.js', 'halt.js', 'wait.js', 'kit.js');
 
 const VERSION = chrome.runtime.getManifest().version; // equals package.json "version"; bumped together
 let ws = null, connecting = false, pendingCode = null; // code from the popup, kept in memory only until used
@@ -219,6 +219,36 @@ async function closeRecording(rec, detach = true) {
 // ---- tabs: own "robber" tab group by default; `tab: "active"` attaches to the user's tab without moving it ----
 const GROUP = 'robber';
 const toolError = (code, message) => Object.assign(new Error(message), { code });
+const kitPage = (typeof self !== 'undefined' ? self : globalThis).robberKitPage || {};
+function maskWorkerUrl(u, pattern) {
+  try {
+    const x = new URL(String(u));
+    const sp = new URLSearchParams(x.search);
+    for (const [k, v] of [...sp]) if (/token|code|state|session|sid|sig|key|auth|pass|pwd|post_login/i.test(k) || /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/.test(v)) sp.set(k, '***');
+    x.search = sp.toString();
+    if (pattern) { try { x.pathname = x.pathname.replace(new RegExp(pattern, 'gi'), '{session}'); } catch {} }
+    if (x.password) x.password = '***';
+    return x.href.replace(/%7Bsession%7D/gi, '{session}');
+  } catch { return '[invalid URL]'; }
+}
+function hostOk(host, patterns) {
+  return (Array.isArray(patterns) ? patterns : []).some((raw) => {
+    const p = String(raw).toLowerCase();
+    if (!p.includes('*')) return p === String(host).toLowerCase();
+    try { return new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$').test(String(host).toLowerCase()); } catch { return false; }
+  });
+}
+async function kitInject(tabId, name, args) {
+  let r;
+  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: kitPage[name], args: [args] }); }
+  catch (e) {
+    if (!await chrome.tabs.get(tabId).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+    throw toolError('CANNOT_ACCESS', `cannot run ${name}: ${e?.message ?? e}`);
+  }
+  if (!r || r.result == null) throw toolError('CANNOT_ACCESS', `the ${name} script returned nothing`);
+  if (r.result.error) throw toolError(r.result.code || 'CANNOT_ACT', r.result.error);
+  return r.result;
+}
 
 async function robberTab() {
   const { robber_tabId: id } = await chrome.storage.session.get('robber_tabId');
@@ -653,6 +683,43 @@ const TOOLS = {
       await new Promise((res) => setTimeout(res, 150));
     }
   },
+  tabsList: async ({ sessionPattern } = {}) => {
+    const tabs = await chrome.tabs.query({});
+    return {
+      tabs: tabs.slice(0, 200).map((t) => {
+        let host = '';
+        try { host = new URL(t.url || '').host; } catch {}
+        return {
+          id: t.id, windowId: t.windowId, active: !!t.active, status: String(t.status || ''),
+          host, title: String(t.title || '').slice(0, 300), url: maskWorkerUrl(t.url || '', sessionPattern),
+        };
+      }),
+    };
+  },
+  selectTab: async (args = {}) => {
+    const id = Number(args.id);
+    const tab = id > 0 ? await chrome.tabs.get(id).catch(() => null) : null;
+    if (!tab) throw toolError('NOT_FOUND', `tab ${args.id} was not found`);
+    let host = '';
+    try { host = new URL(tab.url || '').host; } catch {}
+    if (!hostOk(host, args.hostPatterns)) throw toolError('CANNOT_ACT', `tab host ${host || '[unknown]'} is not allowed for this profile`);
+    const page = await kitInject(tab.id, 'selectPage', args);
+    if (!page.pageMatched || !page.textMatched) throw toolError('CANNOT_ACT', `tab does not match the expected page${page.title ? `: ${page.title}` : ''}`);
+    await chrome.storage.session.set({
+      robber_tabId: tab.id,
+      robber_selectedTab: { id: tab.id, host, url: maskWorkerUrl(tab.url || '', args.sessionPattern), documentId: tab.documentId ?? null },
+    });
+    return { tabId: tab.id, host, title: page.title, url: page.url, verified: true };
+  },
+  sessionCheck: async (args = {}) => {
+    const tab = await robberTab();
+    const probe = await kitInject(tab.id, 'sessionProbe', args);
+    return { ...probe, tabId: tab.id };
+  },
+  inventory: async (args = {}) => kitInject((await robberTab()).id, 'inventory', args),
+  tableRead: async (args = {}) => kitInject((await robberTab()).id, 'tableRead', args),
+  formInspect: async (args = {}) => kitInject((await robberTab()).id, 'formInspect', args),
+  verify: async (args = {}) => kitInject((await robberTab()).id, 'verify', args),
 };
 
 async function runTool({ id, tool, args }) {

@@ -44,6 +44,8 @@ export function normUrl(raw: string) {
 }
 const FULL: Opt = { type: "boolean", description: "No truncation: whole main text, all elements and links" };
 const SNAP_FLAG: Opt = { type: "boolean", description: "Return the full snapshot instead of a diff" };
+const PROFILE_OPT: Opt = { type: "string", description: "Site profile JSON (default: built-in cPanel profile)" };
+const profileOf = (opts: Record<string, unknown>) => loadProfile(typeof opts.profile === "string" ? opts.profile : undefined);
 const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effect rules flag this action (otherwise returns a preview)" };
 const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
 const SUBMIT_ARG: Arg = { name: "id", description: "Form id (f1) or element id inside a form (e.g. e1)", required: true };
@@ -328,6 +330,108 @@ export const COMMANDS: Record<string, Cmd> = {
     args: [ID_ARG], sideEffect: "local", output: "The cancelled job; INVALID_STATE when it is not queued",
     examples: ["robber queue cancel 12"],
     run: ({ args }) => queue({ op: "cancel", id: args[0] }),
+  },
+  "session tabs": {
+    description: "List Chrome tabs with host and session-masked URLs (no navigation)",
+    options: { profile: PROFILE_OPT },
+    sideEffect: "none", output: "{tabs:[{id, windowId, active, status, host, title, url}]}; urls masked",
+    examples: ["robber session tabs", "robber session tabs --profile ./profile.json"],
+    run: ({ opts }) => tool("tabsList", { sessionPattern: profileOf(opts).session.pattern }),
+  },
+  "session select": {
+    description: "Pin a specific tab after checking its host and page, then use it for snap and recon",
+    args: [{ name: "id", description: "Tab id from `robber session tabs`", required: true }],
+    options: {
+      profile: PROFILE_OPT,
+      "expect-page": { type: "string", description: "Expected title or page text fragment" },
+      "expect-text": { type: "string", description: "Expected visible text fragment" },
+    },
+    sideEffect: "none", output: "{tabId, host, title, url, verified:true}; CANNOT_ACT when host/page do not match",
+    examples: ["robber session select 42", "robber session select 42 --expect-page cPanel --profile ./profile.json"],
+    run: ({ args, opts }) => {
+      const p = profileOf(opts);
+      return tool("selectTab", {
+        id: args[0], hostPatterns: p.hosts, sessionPattern: p.session.pattern,
+        ...(typeof opts["expect-page"] === "string" && { expectPage: opts["expect-page"] }),
+        ...(typeof opts["expect-text"] === "string" && { expectText: opts["expect-text"] }),
+      });
+    },
+  },
+  "session check": {
+    description: "Probe the pinned tab's session path and report validity with remediation hints",
+    options: {
+      profile: PROFILE_OPT,
+      timeout: { type: "string", description: "Probe timeout in ms (500-10000, default 4000)" },
+    },
+    sideEffect: "none", output: "{host, session:'***', state:'active'|'expired'|'blocked_by_host_policy'|'unknown', status, reason, url, tabId}",
+    examples: ["robber session check", "robber session check --profile ./profile.json --timeout 6000"],
+    run: ({ opts }) => {
+      const p = profileOf(opts);
+      const raw = opts.timeout === undefined ? 4000 : Number(opts.timeout);
+      if (!Number.isInteger(raw) || raw < 500 || raw > 10_000) usage("--timeout must be an integer 500..10000 ms");
+      return tool("sessionCheck", {
+        sessionPattern: p.session.pattern, loginMarkers: p.session.loginMarkers,
+        probePath: p.session.probePath ?? "/", timeoutMs: raw,
+      });
+    },
+  },
+  inventory: {
+    description: "List profile-allowed tools and categories on the pinned page without session ids or field values",
+    options: {
+      profile: PROFILE_OPT,
+      category: { type: "string", description: "Only show one category" },
+      top: { type: "string", description: "Max tools to return (default 100)" },
+    },
+    sideEffect: "none", output: "{host, tools:[{name, category, interface, available, href}], categories, omitted}",
+    examples: ["robber inventory", "robber inventory --category 'FTP Accounts' --top 20"],
+    run: async ({ opts }) => {
+      const p = profileOf(opts);
+      const r: any = await tool("inventory", { sessionPattern: p.session.pattern, toolSelector: p.selectors.toolLink || "a[href]", allowlist: p.tools });
+      const top = opts.top === undefined ? 100 : Number(opts.top);
+      if (!Number.isInteger(top) || top < 1 || top > 500) usage("--top must be an integer 1..500");
+      return {
+        ...r,
+        tools: r.tools.filter((t: any) => !opts.category || t.category === opts.category).slice(0, top),
+      };
+    },
+  },
+  "table show": {
+    description: "Read a visible table from the latest snapshot as structured rows with pagination info",
+    args: [EL_ARG],
+    options: { profile: PROFILE_OPT },
+    sideEffect: "none", output: "{headers, rows, rowCount, truncated, pagination, incomplete}; STALE_REF when the table is gone",
+    examples: ["robber table show e42", "robber table show e42 --profile ./profile.json"],
+    run: ({ args, opts }) => tool("tableRead", { id: args[0], sessionPattern: profileOf(opts).session.pattern }),
+  },
+  "form inspect": {
+    description: "Inspect a form's structure, hidden field names and validation without printing values",
+    args: [EL_ARG],
+    options: { profile: PROFILE_OPT },
+    sideEffect: "none", output: "{id, action, method, fields:[{id, tag, type, name, hidden, hasValue}], hidden, validation}",
+    examples: ["robber form inspect f1", "robber form inspect e12"],
+    run: ({ args, opts }) => tool("formInspect", { id: args[0], sessionPattern: profileOf(opts).session.pattern }),
+  },
+  verify: {
+    description: "Assert visible text, absence, URL glob or element presence on the pinned page",
+    options: {
+      contains: { type: "string", description: "Expected visible text substring" },
+      "absent-text": { type: "string", description: "Text that must be absent" },
+      url: { type: "string", description: "Expected URL glob" },
+      el: { type: "string", description: "Element id from the latest snapshot that must exist" },
+      profile: PROFILE_OPT,
+    },
+    sideEffect: "none", output: "{ok, matched, checks, url}",
+    examples: ['robber verify --contains "Account created"', 'robber verify --absent-text "Delete User" --url "*/ftpaccounts/*"'],
+    run: ({ opts }) => {
+      if (!opts.contains && !opts["absent-text"] && !opts.url && !opts.el) usage("Specify at least one assertion (--contains, --absent-text, --url or --el)");
+      return tool("verify", {
+        ...(typeof opts.contains === "string" && { text: opts.contains }),
+        ...(typeof opts["absent-text"] === "string" && { absentText: opts["absent-text"] }),
+        ...(typeof opts.url === "string" && { url: opts.url }),
+        ...(typeof opts.el === "string" && { el: opts.el }),
+        sessionPattern: profileOf(opts).session.pattern,
+      });
+    },
   },
   "kit init": {
     description: "Scaffold a domain-specific CLI that reuses robber's public kit, profile and redaction rules",

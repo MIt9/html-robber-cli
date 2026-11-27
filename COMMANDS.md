@@ -61,6 +61,18 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `extension ping` | `{version, tabs}` through the queue (`--timeout ms`) | v1 | implemented |
 | `queue list\|show\|cancel` | jobs (`--state`), one job, cancel a queued job | v1 | implemented |
 
+## Generic recon (profile-driven)
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `session tabs` | `--profile` | tabs with host, title and session-masked urls | none | v1 | implemented |
+| `session select <id>` | `--profile`, `--expect-page`, `--expect-text` | pin a verified tab for later commands | none | v1 | implemented |
+| `session check` | `--profile`, `--timeout` | session probe state, status, reason and remediation | none | v1 | implemented |
+| `inventory` | `--profile`, `--category`, `--top` | profile-allowed tools/categories from the pinned page | none | v1 | implemented |
+| `table show <id>` | `--profile` | structured rows, headers, pagination and completeness flags | none | v1 | implemented |
+| `form inspect <id>` | `--profile` | form structure, hidden field names and validation; no values | none | v1 | implemented |
+| `verify` | `--contains`, `--absent-text`, `--url`, `--el`, `--profile` | assertion results against the pinned page | none | v1 | implemented |
+
 ## Kit (build your own CLI)
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
