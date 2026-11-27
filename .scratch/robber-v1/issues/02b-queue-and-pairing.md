@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** implemented (fe2bd87) — awaiting live Chrome check
+**Status:** verified live 2026-11-27 (fe2bd87..17cff38) — real Chrome paired, ping through queue, re-auth after service restart without re-pair
 
 ### Queue (pattern: linkedin-cli queue)
 - [x] SQLite (`bun:sqlite`) in the state dir; job: id, command, args, state (`queued|running|done|failed|cancelled|unverified`), result, error, created/started/finished timestamps
@@ -25,4 +25,4 @@
 - [x] `doctor` gains a `paired` check with a fix (`robber extension pair`)
 - [x] Origin pinning stays as an extra layer
 - [x] Version bump to 0.3.0 (protocol change); SPEC.md and COMMANDS.md updated (queue moved here from 06; new commands)
-- [ ] Verified live: user pairs real Chrome, `robber extension ping` returns through the queue
+- [x] Verified live: user pairs real Chrome, `robber extension ping` returns through the queue

@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** implemented (87ef9aa) — awaiting live Chrome check
+**Status:** verified live 2026-11-27 (87ef9aa)
 
 - [ ] Classic MV3 service worker; ID pinned via `key` in manifest; private key not in git
 - [ ] WebSocket `/ext` accepts only the pinned `chrome-extension://` origin
@@ -14,4 +14,4 @@
 - [ ] Port configurable in extension popup (`chrome.storage`, keys prefixed)
 - [ ] Commands needing the extension fail with `NOT_CONNECTED`, exit 4, hint
 - [ ] `doctor` checks versions, port, dir modes, extension connected, extension files current, Chrome present; every failure has a `fix`; exit 1 on failure; readable text view
-- [ ] Verified live: extension connects in real Chrome
+- [x] Verified live: extension connects in real Chrome
