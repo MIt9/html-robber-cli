@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** implemented (87ef9aa) — awaiting live Chrome check
 
 - [ ] Classic MV3 service worker; ID pinned via `key` in manifest; private key not in git
 - [ ] WebSocket `/ext` accepts only the pinned `chrome-extension://` origin

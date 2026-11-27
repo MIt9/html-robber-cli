@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done (1a8fd9c) — verified live with compiled binary on 127.0.0.1:47891
 
 - [ ] Git base commit exists before work starts (repo already initialised with `.gitignore`)
 - [ ] Service binds 127.0.0.1 only; state dir `~/.html-robber` (override `ROBBER_HOME`) mode 700, token file 600; single owner via pid/lock
