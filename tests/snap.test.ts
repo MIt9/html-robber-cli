@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { cli, fakeExt, freePort, pairedExt, startSvc, tmpDir, until, VERSION } from "./helpers";
+import { renderText } from "../src/text";
+import { readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 
 const SNAP = {
   title: "Shop", url: "https://shop.test/login", text: "Welcome back", textLength: 12,
@@ -35,6 +38,13 @@ describe("open / snap", () => {
       expect(r.json).toEqual(SNAP);
       expect(t.seen[0]).toEqual(["open", { url: "https://shop.test/login", tab: "group", full: false }]);
       expect((await jobs(svc))[0]).toMatchObject({ tool: "open", kind: "read", state: "done" });
+      expect((await jobs(svc))[0]).not.toHaveProperty("result");
+      const stored = await svc.run("queue", "show", String((await jobs(svc))[0].id));
+      expect(JSON.stringify(stored.json)).not.toContain("Welcome back");
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const file = join(svc.dir, `queue.db${suffix}`);
+        if (existsSync(file)) expect(readFileSync(file).includes(Buffer.from("Welcome back"))).toBe(false);
+      }
 
       const txt = (await svc.run("open", "https://shop.test/login", "--tab", "active", "--full", "--text")).out;
       expect(t.seen[1]).toEqual(["open", { url: "https://shop.test/login", tab: "active", full: true }]);
@@ -81,6 +91,11 @@ describe("open / snap", () => {
       expect(r.errJson.error.hint).toContain("robber open");
     } finally { await svc2.stop(); }
   });
+});
+
+test("terminal output removes escape and bidi controls from untrusted snapshots", () => {
+  const output = renderText("snap", { ...SNAP, title: "hello\x1b]52;c;YQ==\x07", url: "https://x/\x1b[2J", text: "\u202eevil" });
+  expect(output).not.toMatch(/[\x1b\x07\u202e]/);
 });
 
 describe("carried over from 02/02b", () => {

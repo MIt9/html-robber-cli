@@ -94,7 +94,7 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 
 - Default: own tab group `robber`; does not touch the user's tabs. `open` reuses robber's current tab while it is
   in that group, else opens a background tab in the focused window and groups it.
-- `--tab active`: attach to the user's currently active tab (e.g. after a manual login) without moving or grouping it.
+- `--tab active`: attach to the user's currently active tab (e.g. after a manual login) without navigating, moving or grouping it; the URL argument is ignored.
 - `snap` and later actions use robber's current tab (last opened/attached, `robber_tabId`); closed → `NO_TAB`.
 
 ## Snapshot (compact)

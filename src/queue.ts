@@ -72,7 +72,10 @@ export class Queue {
     const t = this.now(); // deadline checked in the same statement: an expired job is never started
     return !!this.row("UPDATE jobs SET state='running', attempts=attempts+1, started_at=?, finished_at=NULL, code=NULL, error=NULL WHERE id=? AND state='queued' AND deadline>? RETURNING *", t, id, t);
   }
-  finish(id: number, result: unknown) { return this.end(id, "done", { result }); }
+  finish(id: number, result: unknown, persist = true) {
+    const job = this.end(id, "done", persist ? { result } : {});
+    return persist ? job : { ...job, result };
+  }
   // A side-effect job that timed out may have run: unverified, not failed.
   fail(id: number, code: string, error: string) { return this.end(id, code === "TIMEOUT" && this.get(id)?.kind === "write" ? "unverified" : "failed", { code, error }); }
   cancel(id: number, code?: string, error?: string) {

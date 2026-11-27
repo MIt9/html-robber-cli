@@ -41,10 +41,10 @@ const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role
 
 export const COMMANDS: Record<string, Cmd> = {
   open: {
-    description: "Open a page in Chrome (robber's own tab group, or the active tab) and return its compact snapshot",
+    description: "Open a page in robber's tab group, or attach to the active tab, and return its compact snapshot",
     args: [{ name: "url", description: "http(s) url; a bare host/path gets https://", required: true }],
     options: {
-      tab: { type: "string", description: "`active`: load in the tab you are on (no move, no group) and make it robber's current tab", values: ["active"] },
+      tab: { type: "string", description: "`active`: attach to the current tab without navigating it; the URL argument is ignored", values: ["active"] },
       full: FULL,
     },
     sideEffect: "nav", output: `${SNAP_OUT}; NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,

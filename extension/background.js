@@ -23,14 +23,23 @@ async function robberTab() {
 // Reuse robber's tab while it sits in the robber group (never a tab attached with --tab active); else a new background
 // tab in the focused window, grouped into that window's robber group.
 async function groupTab() {
-  const cur = await robberTab().catch(() => null);
+  const { robber_ownedTabId: ownedId } = await chrome.storage.local.get('robber_ownedTabId');
+  const cur = ownedId != null ? await chrome.tabs.get(ownedId).catch(() => null) : await robberTab().catch(() => null);
   const g = cur && cur.groupId !== -1 && await chrome.tabGroups.get(cur.groupId).catch(() => null);
   if (g?.title === GROUP) return cur;
-  const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
-  const [own] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
-  if (own) await chrome.tabs.group({ tabIds: tab.id, groupId: own.id });
-  else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: tab.id }), { title: GROUP, color: 'grey' });
-  return tab;
+  let tab;
+  try {
+    tab = cur && ownedId === cur.id && cur.groupId === -1 ? cur : await chrome.tabs.create({ url: 'about:blank', active: false });
+    await chrome.storage.local.set({ robber_ownedTabId: tab.id });
+    const [own] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
+    if (own) await chrome.tabs.group({ tabIds: tab.id, groupId: own.id });
+    else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: tab.id }), { title: GROUP, color: 'grey' });
+    return tab;
+  } catch (e) {
+    if (tab?.id != null) await chrome.tabs.remove(tab.id).catch(() => {});
+    await chrome.storage.local.remove('robber_ownedTabId');
+    throw toolError('NO_TAB', `cannot create robber tab: ${e?.message ?? e}`);
+  }
 }
 
 // Resolves on the first 'complete' after a 'loading' (so a stale 'complete' of the previous page does not count), or after ms.
@@ -48,9 +57,11 @@ function loaded(tabId, ms = 30000) {
 async function snapTab(tabId, full) {
   let r;
   try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full }] }); } catch (e) {
+    if (!await chrome.tabs.get(tabId).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
     throw toolError('CANNOT_ACCESS', `cannot read this page: ${e?.message ?? e}`);
   }
   if (!r || r.result == null) throw toolError('CANNOT_ACCESS', 'the snapshot script returned nothing (page still loading or blocked)');
+  if (r.result.error) throw toolError('CANNOT_ACCESS', `cannot read this page: ${r.result.error}`);
   return r.result;
 }
 
@@ -62,6 +73,8 @@ const TOOLS = {
     if (mode === 'active') {
       [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab) throw toolError('NO_TAB', 'no active tab');
+      await chrome.storage.local.set({ robber_tabId: tab.id });
+      return snapTab(tab.id, full);
     } else tab = await groupTab();
     await chrome.storage.local.set({ robber_tabId: tab.id });
     const wait = loaded(tab.id);

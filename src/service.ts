@@ -192,7 +192,7 @@ export async function startService(cfg: Cfg) {
     if (!q.start(job.id)) return sweep(); // past its deadline (checked atomically by start): TIMEOUT, never sent
     const c = call(ws, job);
     let j: Job, late = false;
-    try { j = q.finish(job.id, await c.result); } catch (e: any) {
+    try { j = q.finish(job.id, await c.result, job.tool !== "open" && job.tool !== "snap"); } catch (e: any) {
       late = e instanceof CliError && e.code === "TIMEOUT";
       j = e instanceof Interrupted ? q.interrupt(job.id, e.message) : q.fail(job.id, e instanceof CliError ? e.code : "EXTENSION_ERROR", String(e?.message ?? e));
     }

@@ -1,0 +1,43 @@
+import { expect, test } from "bun:test";
+import { MASK, redactBody, redactHeaders, redactJson, redactRecord, redactUrl } from "../src/redact";
+
+for (const key of ["password", "passwd", "pwd", "pass", "secret", "token", "access_token", "refresh-token", "id_token", "api_key", "key", "csrf", "xsrf", "authenticity_token", "session", "session_id", "sid", "auth", "authorization", "card", "card_number", "cc_number", "cc", "pan", "cvv", "cvc", "cvv2", "ssn", "otp", "pin"]) {
+  test(`secret field ${key}`, () => expect(redactJson({ [key.toUpperCase()]: "value" })).toEqual({ [key.toUpperCase()]: MASK }));
+}
+for (const key of ["keyword", "monkey", "passage", "author", "cardinal", "tokenizer_version"]) {
+  test(`ordinary field ${key}`, () => expect(redactJson({ [key]: "value" })).toEqual({ [key]: "value" }));
+}
+test("nested values and credentials", () => {
+  const input = { items: [{ token: "abc", nested: ["eyJabc.def.ghi", "Bearer abc", "Basic xyz"] }] };
+  expect(redactJson(input)).toEqual({ items: [{ token: MASK, nested: [MASK, "Bearer ***", "Basic ***"] }] });
+  expect(input.items[0]!.token).toBe("abc");
+});
+test("headers and cookie names", () => {
+  expect(redactHeaders({ Cookie: "session=abc; theme=dark", "Set-Cookie": "sid=xyz; Path=/; HttpOnly", Authorization: "Bearer abc", "X-Csrf-Token": "x", Accept: "json" })).toEqual({ headers: { Cookie: "session=***; theme=***", "Set-Cookie": "sid=***; Path=/; HttpOnly", Authorization: MASK, "X-Csrf-Token": MASK, Accept: "json" }, needs: { cookies: ["session", "sid", "theme"], headers: ["authorization", "x-csrf-token"] } });
+});
+test("URL and bodies", () => {
+  expect(redactUrl("https://example.com/?token=abc&keyword=ok")).toContain("token=***");
+  expect(redactBody('{"password":"abc"}', "application/json")).toBe('{"password":"***"}');
+  expect(redactBody("password=abc&name=joe", "application/x-www-form-urlencoded")).toBe("password=***&name=joe");
+  expect(redactBody("Bearer abc", "text/plain")).toBe("Bearer ***");
+  expect(redactBody('{broken Bearer abc', "application/json")).toBe('{broken Bearer ***');
+  expect(redactBody("")).toBe("");
+});
+test("record raw and immutable", () => {
+  const input = { method: "GET", url: "https://example.com/?token=a", requestHeaders: { Cookie: "sid=a", Authorization: "secret" } };
+  const copy = structuredClone(input);
+  expect(redactRecord(input, { raw: true })).toEqual({ record: input, needs: { cookies: ["sid"], headers: ["authorization"] } });
+  expect(redactRecord(input).record.url).toContain("token=***");
+  expect(input).toEqual(copy);
+});
+test("unknown content types and encoded credentials", () => {
+  expect(redactBody('{"password":"secret"}', "text/plain")).toBe('{"password":"***"}');
+  expect(redactBody("password=secret&x=1", "application/octet-stream")).toBe("password=***&x=1");
+  expect(redactUrl("https://example.com/?value=Bearer%20secret&other=eyJabc.def.ghi")).not.toContain("secret");
+  expect(redactUrl("https://example.com/?value=Bearer%20secret&other=eyJabc.def.ghi")).not.toContain("eyJabc");
+});
+test("proxy authorization and cookie attributes", () => {
+  const result = redactHeaders({ "Proxy-Authorization": "secret", "Set-Cookie": "sid=secret; Expires=Wed, 21 Oct 2030 07:28:00 GMT; Path=/" });
+  expect(result.headers["Proxy-Authorization"]).toBe(MASK);
+  expect(result.headers["Set-Cookie"]).not.toContain("secret");
+});

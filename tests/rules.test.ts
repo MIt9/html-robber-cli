@@ -1,0 +1,28 @@
+import { expect, test } from "bun:test";
+import { classify } from "../src/rules";
+
+for (const name of ["buy", "purchase", "pay", "checkout", "order", "place order", "subscribe", "unsubscribe", "delete", "remove", "destroy", "cancel", "send", "post", "publish", "submit", "confirm", "approve", "accept", "transfer", "withdraw", "donate", "logout", "log out", "sign out", "deactivate", "close account", "купити", "придбати", "оплатити", "сплатити", "замовити", "оформити", "підписатися", "відписатися", "видалити", "прибрати", "скасувати", "надіслати", "відправити", "опублікувати", "підтвердити", "погодитися", "переказати", "вийти", "деактивувати", "купить", "оплатить", "заказать", "оформить", "подписаться", "отписаться", "удалить", "отменить", "отправить", "опубликовать", "подтвердить", "перевести", "выйти", "деактивировать"]) {
+  test(`risky click ${name}`, () => expect(classify({ action: "click", tag: "button", name }).sideEffect).toBe(true));
+}
+for (const name of ["Sender", "Postal code", "Ordered list", "Order history", "Posts", "Search", "Show more", "Next", "Filter", "Cancellation policy", "Pay rates"]) {
+  test(`read-only ${name}`, () => expect(classify({ action: "follow", tag: "a", name }).sideEffect).toBe(false));
+}
+test("forms and actions", () => {
+  expect(classify({ action: "fill", tag: "input", name: "Delete" }).sideEffect).toBe(false);
+  expect(classify({ action: "upload", tag: "input" }).sideEffect).toBe(true);
+  expect(classify({ action: "submit", tag: "form", form: { method: "POST" } }).reasons).toContain("form method POST");
+  expect(classify({ action: "submit", tag: "form", form: {} }).sideEffect).toBe(false);
+  expect(classify({ action: "click", tag: "button", form: { method: "post" } }).sideEffect).toBe(true);
+  expect(classify({ action: "click", tag: "button" }).sideEffect).toBe(false);
+  expect(classify({ action: "click", tag: "input", type: "submit", form: { method: "GET" }, name: "Search" }).sideEffect).toBe(false);
+  expect(classify({ action: "follow", tag: "a", href: "  JaVaScRiPt:void(0)" }).sideEffect).toBe(true);
+  expect(classify({ action: "follow", tag: "a", href: "/logout" }).sideEffect).toBe(true);
+  expect(classify({ action: "click", tag: "button", name: "  SEND message " }).sideEffect).toBe(true);
+});
+test("word forms and link noun phrases", () => {
+  expect(classify({ action: "click", tag: "button", name: "Deleting account" }).sideEffect).toBe(true);
+  expect(classify({ action: "click", tag: "button", name: "Deleted items" }).sideEffect).toBe(true);
+  expect(classify({ action: "follow", tag: "a", name: "Order details" }).sideEffect).toBe(false);
+  expect(classify({ action: "follow", tag: "a", name: "Delete account" }).sideEffect).toBe(true);
+  expect(classify({ action: "click", tag: "button", name: "Delete", form: { method: "POST" }, type: "submit" }).reasons).toContain("form method POST");
+});

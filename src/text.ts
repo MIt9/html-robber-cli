@@ -74,6 +74,8 @@ VIEWS.snap = (s) => [
 ].join("\n");
 VIEWS.open = VIEWS.snap;
 
-export const renderText = (key: string, v: unknown) => (VIEWS[key] ? VIEWS[key]!(v) : lines(v).join("\n"));
+// Only line feeds produced by the renderer are allowed to reach a terminal.
+const terminalSafe = (s: string) => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+export const renderText = (key: string, v: unknown) => terminalSafe(VIEWS[key] ? VIEWS[key]!(v) : lines(v).join("\n"));
 
-export const errorText = (e: CliError) => `Error: ${e.message}\nHint: ${e.hint ?? "Run `robber --help`."}`;
+export const errorText = (e: CliError) => terminalSafe(`Error: ${e.message}\nHint: ${e.hint ?? "Run `robber --help`."}`);
