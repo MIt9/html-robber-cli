@@ -2,7 +2,7 @@ export type HttpRecord = { method: string; url: string; requestHeaders?: Record<
 export type Needs = { cookies: string[]; headers: string[] };
 export const MASK = "***";
 
-const keys = new Set("password passwd pwd pass secret token accesstoken refreshtoken idtoken apikey key csrf xsrf authenticitytoken session sessionid sid auth authorization card cardnumber ccnumber cc pan cvv cvc cvv2 ssn otp pin cookie code signature sig codeverifier".split(" "));
+const keys = new Set("password passwd pwd pass secret token accesstoken refreshtoken idtoken apikey key csrf xsrf authenticitytoken session sessionid sid auth authorization card cardnumber ccnumber cc pan cvv cvc cvv2 ssn otp pin cookie code signature sig codeverifier postlogin".split(" "));
 const secretKey = (key: string) => {
   const normalized = key.toLowerCase().replaceAll("_", "").replaceAll("-", "").replaceAll(".", "");
   return keys.has(normalized) ||
@@ -46,9 +46,10 @@ export function redactHeaders(h: Record<string, string>): { headers: Record<stri
 export function redactUrl(url: string): string {
   const hashIndex = url.indexOf("#");
   const fragment = hashIndex < 0 ? "" : url.slice(hashIndex);
-  const base = hashIndex < 0 ? url : url.slice(0, hashIndex);
+  // cPanel embeds a live session id in the path (cpsess<digits>); never persist or summarize it.
+  const base = (hashIndex < 0 ? url : url.slice(0, hashIndex)).replace(/\/cpsess\d+/gi, "/{session}");
   const index = base.indexOf("?");
-  if (index < 0) return maskString(url);
+  if (index < 0) return maskString(base + fragment);
   return base.slice(0, index + 1) + redactForm(base.slice(index + 1)) + maskString(fragment);
 }
 

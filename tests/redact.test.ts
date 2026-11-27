@@ -31,6 +31,11 @@ test("headers and cookie names", () => {
 });
 test("URL and bodies", () => {
   expect(redactUrl("https://example.com/?token=abc&keyword=ok")).toContain("token=***");
+  const cpanel = redactUrl("https://host.test:2083/cpsess7350760186/frontend/index.html?login=1&post_login=44532102096195");
+  expect(cpanel).toContain("/{session}/frontend/index.html");
+  expect(cpanel).toContain("post_login=***");
+  expect(cpanel).not.toContain("7350760186");
+  expect(cpanel).not.toContain("44532102096195");
   expect(redactBody('{"password":"abc"}', "application/json")).toBe('{"password":"***"}');
   expect(redactBody("password=abc&name=joe", "application/x-www-form-urlencoded")).toBe("password=***&name=joe");
   expect(redactBody("Bearer abc", "text/plain")).toBe("Bearer ***");

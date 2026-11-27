@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { groupEndpoints, templatePath } from "../src/endpoints";
 
-for (const [input, expected] of [["/users/123/", "/users/{id}"], ["/users/550e8400-e29b-41d4-a716-446655440000", "/users/{uuid}"], ["/file/abcdef1234567890", "/file/{hash}"], ["/day/2025-01-03", "/day/{date}"], ["/t/xyz123xyz123xyz123xyz", "/t/{token}"], ["/metrics/JTV3tnxy7Bx6Pb-GkpwxBLITtbrokhKiGGPaxsAQCpZ3oXKqKTei", "/metrics/{token}"], ["/recent_goods/user=user_id:163710774", "/recent_goods/user=user_id:{id}"], ["/profile/uid-424242/orders/12", "/profile/uid-{id}/orders/{id}"], ["/hello/world", "/hello/world"], ["/", "/"]]) {
+for (const [input, expected] of [["/users/123/", "/users/{id}"], ["/users/550e8400-e29b-41d4-a716-446655440000", "/users/{uuid}"], ["/file/abcdef1234567890", "/file/{hash}"], ["/day/2025-01-03", "/day/{date}"], ["/t/xyz123xyz123xyz123xyz", "/t/{token}"], ["/metrics/JTV3tnxy7Bx6Pb-GkpwxBLITtbrokhKiGGPaxsAQCpZ3oXKqKTei", "/metrics/{token}"], ["/cpsess7350760186/frontend/jupiter/index.html", "/{session}/frontend/jupiter/index.html"], ["/recent_goods/user=user_id:163710774", "/recent_goods/user=user_id:{id}"], ["/profile/uid-424242/orders/12", "/profile/uid-{id}/orders/{id}"], ["/hello/world", "/hello/world"], ["/", "/"]]) {
   test(`template ${input}`, () => expect(templatePath(input!)).toBe(expected));
 }
 test("grouped endpoints never expose numeric user ids embedded in paths", () => {

@@ -8,6 +8,7 @@ export function templatePath(path: string): string {
   return path.split("?")[0]!.replace(/\/+$/, "").split("/").map(raw => {
     // Numeric account ids embedded in a segment (e.g. user=user_id:42) are identifiers too.
     const segment = raw.replace(/\b(user_?id|userid|uid|user|account_?id|customer_?id|profile_?id)([:=/-])([0-9]{4,})\b/gi, "$1$2{id}");
+    if (/^cpsess\d+$/i.test(segment)) return "{session}";
     if (/^\d+$/.test(segment)) return "{id}";
     if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(segment)) return "{uuid}";
     if (/^\d{4}-\d{2}-\d{2}$/.test(segment)) return "{date}";
