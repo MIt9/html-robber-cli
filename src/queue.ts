@@ -34,6 +34,7 @@ const toJob = (r: any): Job => ({
 
 export class Queue {
   private db: Database;
+  private transientArgs = new Map<number, any>();
   constructor(file: string, private now = Date.now) {
     closeSync(openSync(file, "a", 0o600)); chmodSync(file, 0o600); // sqlite would create it 644; -wal/-shm copy this mode
     this.db = new Database(file);
@@ -46,6 +47,7 @@ export class Queue {
 
   private row(sql: string, ...p: any[]) { const r = this.db.query(sql).get(...p); return r ? toJob(r) : undefined; }
   private end(id: number, state: State, f: { result?: unknown; code?: string; error?: string } = {}): Job {
+    this.transientArgs.delete(id);
     const j = this.row("UPDATE jobs SET state=?, result=?, code=?, error=?, finished_at=? WHERE id=? RETURNING *",
       state, f.result === undefined ? null : JSON.stringify(f.result), f.code ?? null, f.error ?? null, this.now(), id)!;
     this.db.query(`DELETE FROM jobs WHERE state IN ('done','failed','cancelled','unverified') AND id <= (SELECT id FROM jobs WHERE state IN ('done','failed','cancelled','unverified') ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(KEEP_FINAL);
@@ -56,6 +58,7 @@ export class Queue {
   enqueue(tool: string, args: object, kind: Kind, timeoutMs: number, waitMs = 60_000, persistedArgs: object = args): Job {
     const t = this.now();
     const row = this.row("INSERT INTO jobs (tool,args,kind,state,timeout_ms,deadline,created_at) VALUES (?,?,?,'queued',?,?,?) RETURNING *", tool, JSON.stringify(persistedArgs), kind, timeoutMs, t + timeoutMs + waitMs, t)!;
+    if (persistedArgs !== args) this.transientArgs.set(row.id, args);
     return { ...row, args };
   }
   expire(): Job[] {
@@ -63,7 +66,11 @@ export class Queue {
       .map((r) => this.cancel(r.id, "TIMEOUT", "not started before its deadline (extension busy or disconnected)")!);
   }
   get(id: number) { return this.row("SELECT * FROM jobs WHERE id=?", id); }
-  next() { return this.row("SELECT * FROM jobs WHERE state='queued' ORDER BY id LIMIT 1"); }
+  next() {
+    const j = this.row("SELECT * FROM jobs WHERE state='queued' ORDER BY id LIMIT 1");
+    if (j && this.transientArgs.has(j.id)) return { ...j, args: this.transientArgs.get(j.id) };
+    return j;
+  }
   list(state?: string, limit = 50) {
     const rows = state ? this.db.query("SELECT * FROM jobs WHERE state=? ORDER BY id DESC LIMIT ?").all(state, limit) : this.db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?").all(limit);
     return rows.map(toJob);
@@ -81,6 +88,7 @@ export class Queue {
   // A side-effect job that timed out may have run: unverified, not failed.
   fail(id: number, code: string, error: string) { return this.end(id, code === "TIMEOUT" && this.get(id)?.kind === "write" ? "unverified" : "failed", { code, error }); }
   cancel(id: number, code?: string, error?: string) {
+    this.transientArgs.delete(id);
     return this.row("UPDATE jobs SET state='cancelled', code=?, error=?, finished_at=? WHERE id=? AND state='queued' RETURNING *", code ?? null, error ?? null, this.now(), id);
   }
 

@@ -109,6 +109,7 @@ VIEWS.follow = fmtDiff;
 VIEWS.click = fmtDiff;
 VIEWS.fill = fmtDiff;
 VIEWS.submit = fmtDiff;
+VIEWS.upload = fmtDiff;
 VIEWS.find = (r) => [
   `Find ${JSON.stringify(r.intent)} · ${r.confident ? "confident" : "low confidence (showing up to 10)"} · laya: ${r.laya ? "true" : "false (text fallback)"}`,
   ...(r.matches?.length

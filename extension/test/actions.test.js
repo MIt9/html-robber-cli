@@ -248,6 +248,33 @@ describe("actPage (ticket 04)", () => {
     expect(w.document.getElementById("cb").checked).toBe(true);
     expect(w.document.getElementById("rd").checked).toBe(true);
   });
+
+  test("actPage upload attaches files via DataTransfer and fires change event", () => {
+    const w = dom(`<input id="up" type="file" />`);
+    snapshotPage({}, w);
+    let changed = false;
+    w.document.getElementById("up").addEventListener("change", () => { changed = true; });
+
+    const res = actPage({
+      action: "upload",
+      id: "e1",
+      files: [{ name: "note.txt", type: "text/plain", b64: Buffer.from("abc").toString("base64") }],
+    }, w);
+    expect(res.ok).toBe(true);
+    expect(changed).toBe(true);
+    expect(w.document.getElementById("up").files.length).toBe(1);
+    expect(w.document.getElementById("up").files[0].name).toBe("note.txt");
+
+    const multiErr = actPage({
+      action: "upload",
+      id: "e1",
+      files: [
+        { name: "a.txt", type: "text/plain", b64: "YQ==" },
+        { name: "b.txt", type: "text/plain", b64: "Yg==" },
+      ],
+    }, w);
+    expect(multiErr.code).toBe("CANNOT_ACT");
+  });
 });
 
 describe("diffSnapshots (ticket 04)", () => {

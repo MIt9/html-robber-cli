@@ -1,3 +1,4 @@
+import { resolve as resolvePath } from "node:path";
 import { rpc } from "./client";
 import { configCommand, loadCfg } from "./config";
 import { live, serviceCommand } from "./ctl";
@@ -129,6 +130,18 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "confirm", output: DIFF_OUT,
     examples: ["robber submit f1", "robber submit f1 --confirm", "robber submit f1 --confirm --snap"],
     run: ({ args, opts }) => tool("submit", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
+  },
+  upload: {
+    description: "Attach local files to a file input by snapshot id (previews unless --confirm)",
+    args: [EL_ARG, { name: "path", description: "Local file path(s) to upload", required: true, variadic: true }],
+    options: {
+      debugger: { type: "boolean", description: "Use chrome.debugger DOM.setFileInputFiles fallback" },
+      confirm: CONFIRM,
+      snap: SNAP_FLAG,
+    },
+    sideEffect: "confirm", output: "{preview:true, files} without --confirm; diff with --confirm; NOT_FOUND / UPLOAD_TOO_LARGE",
+    examples: ["robber upload e1 ./avatar.png", "robber upload e1 ./avatar.png --confirm"],
+    run: ({ args, opts }) => rpc("upload", { id: args[0]!, paths: args.slice(1).map((p) => resolvePath(p)), debugger: !!opts.debugger, confirm: !!opts.confirm, snap: !!opts.snap }, live(loadCfg())),
   },
   "service start": {
     description: "Start the local service in the background (no-op if already running)",

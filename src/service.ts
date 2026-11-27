@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isServicePid, OWN_HEADER, portInUse, PROOF_HEADER, proof, readNum } from "./client";
 import { ensureDir, layaRouterSource, layaThresholdSource, VERSION, type Cfg } from "./config";
 import { CliError } from "./errors";
@@ -57,6 +57,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   click: { kind: "write", timeout: 30_000 },
   fill: { kind: "read", timeout: 20_000 },
   fillForm: { kind: "write", timeout: 30_000 },
+  upload: { kind: "write", timeout: 60_000 },
   submit: { kind: "write", timeout: 60_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
@@ -432,6 +433,75 @@ export async function startService(cfg: Cfg) {
         ...(planned.lowConfidence.length && { lowConfidence: planned.lowConfidence }),
         ...(planned.unmatched.length && { unmatched: planned.unmatched }),
       };
+    },
+    upload: async (p, signal) => {
+      const id = String(p.id ?? "").trim();
+      const paths: string[] = Array.isArray(p.paths) ? p.paths.map(String) : [];
+      if (!id || !paths.length) throw new CliError("USAGE", "Element id and at least one file path are required.");
+
+      const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+      let total = 0;
+      const meta: { name: string; path: string; size: number }[] = [];
+      for (const fp of paths) {
+        if (!existsSync(fp)) throw new CliError("NOT_FOUND", `File not found: ${fp}`);
+        const st = statSync(fp);
+        if (!st.isFile()) throw new CliError("NOT_FOUND", `Not a regular file: ${fp}`);
+        total += st.size;
+        if (total > MAX_UPLOAD_BYTES) throw new CliError("UPLOAD_TOO_LARGE", `Total upload size exceeds 25 MB (${total} bytes).`);
+        meta.push({ name: basename(fp), path: fp, size: st.size });
+      }
+
+      const halt = q.getHalt();
+      if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });
+      for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
+      const haltAfterWait = q.getHalt();
+      if (haltAfterWait) throw new CliError("HALT", `Service is halted: ${haltAfterWait.reason}`, HALT_HINT, { halt: haltAfterWait });
+      if (!authed()) throw notReady();
+
+      const enqueueOne = async (toolName: string, args: Record<string, unknown>, ms: number, persistedArgs: Record<string, unknown> = args) => {
+        const job = q.enqueue(toolName, args, TOOLS[toolName]!.kind, ms, QUEUE_WAIT_MS, persistedArgs);
+        const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
+        signal?.addEventListener("abort", onAbort);
+        if (signal?.aborted) onAbort();
+        kick();
+        const r = await waitFor(job.id);
+        signal?.removeEventListener("abort", onAbort);
+        if (r instanceof CliError) throw r;
+        if (r.state === "done") return r.result;
+        throw jobError(r);
+      };
+
+      const inspected = (await enqueueOne("inspect", { action: "upload", id }, TOOLS.inspect!.timeout)) as Target & { snapGen?: number };
+      const { snapGen, ...target } = inspected;
+      const verdict = classify({ ...target, action: "upload" });
+      if (!p.confirm) {
+        return {
+          preview: true,
+          action: "upload",
+          id,
+          target,
+          files: meta,
+          reasons: verdict.reasons,
+          summary: `Would upload ${meta.map((m) => m.name).join(", ")} to ${id}`,
+          hint: "Re-run with --confirm to execute.",
+        };
+      }
+
+      const useDbg = !!p.debugger;
+      const fullArgs = useDbg
+        ? { id, debugger: true, paths, snap: !!p.snap, ...(snapGen != null && { expectedGen: snapGen }) }
+        : {
+            id,
+            snap: !!p.snap,
+            ...(snapGen != null && { expectedGen: snapGen }),
+            files: paths.map((fp) => ({
+              name: basename(fp),
+              type: (Bun.file(fp).type || "application/octet-stream").split(";")[0]!,
+              b64: readFileSync(fp).toString("base64"),
+            })),
+          };
+      const persisted = { id, files: meta.map(({ name, size }) => ({ name, size })), ...(useDbg && { debugger: true }), snap: !!p.snap };
+      return enqueueOne("upload", fullArgs, TOOLS.upload!.timeout, persisted);
     },
     queue: (p) => {
       if (p.op === "list") return { jobs: q.list(p.state).map(view), counts: q.counts() };

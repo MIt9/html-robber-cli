@@ -136,6 +136,7 @@ async function runAction(action, args) {
     action,
     ...(action === 'fillForm' ? { items: args.items } : { id: args.id }),
     ...(action === 'fill' && { text: args.text }),
+    ...(action === 'upload' && { files: args.files }),
     ...(args.expectedGen != null && { expectedGen: args.expectedGen }),
   };
   let r;
@@ -214,6 +215,47 @@ const TOOLS = {
   click: async (args) => runAction('click', args),
   fill: async (args) => runAction('fill', args),
   fillForm: async (args) => runAction('fillForm', args),
+  upload: async (args) => {
+    if (!args.debugger) return runAction('upload', args);
+    const tab = await robberTab();
+    const before = await loadSnap(tab.id);
+    const marker = crypto.randomUUID();
+    const [markRes] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: actPage,
+      args: [{ action: 'markUpload', id: args.id, marker, fileCount: args.paths?.length ?? 0, ...(args.expectedGen != null && { expectedGen: args.expectedGen }) }],
+    });
+    if (markRes?.result?.error) throw toolError(markRes.result.code || 'CANNOT_ACT', markRes.result.error);
+    try {
+      try { await chrome.debugger.attach({ tabId: tab.id }, '1.3'); } catch (e) {
+        throw toolError('CANNOT_ACT', `cannot attach debugger: ${e?.message ?? e}`);
+      }
+      await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.enable');
+      const { root } = await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.getDocument', { depth: -1, pierce: true });
+      const { nodeId } = await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.querySelector', {
+        nodeId: root.nodeId,
+        selector: `[data-robber-upload="${marker}"]`,
+      });
+      if (!nodeId) throw toolError('STALE_REF', `Element ${args.id} could not be resolved for upload.`);
+      await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.setFileInputFiles', { nodeId, files: args.paths });
+    } finally {
+      await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: actPage,
+        args: [{ action: 'markUpload', id: args.id, clear: true }],
+      }).catch(() => {});
+    }
+    const wantSnap = !!args.snap;
+    const after = await snapTab(tab.id, wantSnap, !wantSnap);
+    if (wantSnap) return after;
+    let meta = { validation: [], requests: [] };
+    try {
+      const [m] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: afterActPage, args: [{ perfBefore: markRes?.result?.perfBefore ?? 0 }] });
+      if (m?.result) meta = m.result;
+    } catch { /* best-effort */ }
+    return diffSnapshots(before, after, meta);
+  },
   submit: async (args) => runAction('submit', args),
 };
 

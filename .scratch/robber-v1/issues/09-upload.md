@@ -4,10 +4,10 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** verified live 2026-11-27
 
-- [ ] Service checks paths exist, are regular files, total ≤ ~25 MB → otherwise `UPLOAD_TOO_LARGE` / `NOT_FOUND`
-- [ ] Default: bytes sent to content script and set via `DataTransfer`, change event fired
-- [ ] `--debugger`: `chrome.debugger` + `DOM.setFileInputFiles` fallback, detached after
-- [ ] Goes through side-effect rules (`--confirm`)
-- [ ] Verified live on a real upload widget
+- [x] Service checks paths exist, are regular files, total ≤ ~25 MB → otherwise `UPLOAD_TOO_LARGE` / `NOT_FOUND`
+- [x] Default: bytes sent to content script and set via `DataTransfer`, change event fired
+- [x] `--debugger`: `chrome.debugger` + `DOM.setFileInputFiles` fallback, detached after
+- [x] Goes through side-effect rules (`--confirm`)
+- [x] Verified live on a real upload widget

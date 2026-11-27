@@ -26,7 +26,7 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | `click <id>` | `--confirm`, `--snap` | diff, or preview if flagged | confirm | v1 | implemented |
 | `fill <id> <text>` | `--snap` | diff (value, validation messages) | none (no submit) | v1 | implemented |
 | `form fill <formId>` | `--data '<json>'`, `--confirm`, `--snap` | without confirm: mapping plan + unmatched keys; with: diff | confirm | v1 | implemented |
-| `upload <id> <path...>` | `--debugger`, `--confirm` | diff (files attached) | confirm | v1 | planned |
+| `upload <id> <path...>` | `--debugger`, `--confirm`, `--snap` | diff (files attached) | confirm | v1 | implemented |
 | `submit <id>` | `--confirm`, `--snap` | preview, or diff incl. triggered requests | confirm | v1 | implemented |
 
 ## Network

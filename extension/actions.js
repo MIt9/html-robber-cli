@@ -107,6 +107,44 @@ function actPage(opts = {}, win = window) {
       if (!el || !el.isConnected) return { error: el ? `Element ${id} is no longer on the page.` : `Element ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
     }
 
+    if (opts.action === 'upload') {
+      const files = Array.isArray(opts.files) ? opts.files : [];
+      if (tag(el) !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') {
+        return { error: `Element ${id} is not a file input.`, code: 'CANNOT_ACT' };
+      }
+      if (isDisabled(el)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
+      if (files.length > 1 && !el.multiple) {
+        return { error: `Element ${id} does not accept multiple files.`, code: 'CANNOT_ACT' };
+      }
+      const DTCtor = win.DataTransfer || DataTransfer;
+      const FileCtor = win.File || File;
+      const dt = new DTCtor();
+      for (const f of files) {
+        const bin = atob(String(f.b64 || ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        dt.items.add(new FileCtor([bytes], String(f.name || 'file'), { type: String(f.type || 'application/octet-stream') }));
+      }
+      el.files = dt.files;
+      const EventCtor = win.Event || Event;
+      el.dispatchEvent(new EventCtor('input', { bubbles: true }));
+      el.dispatchEvent(new EventCtor('change', { bubbles: true }));
+      return { ok: true, perfBefore, urlBefore };
+    }
+
+    if (opts.action === 'markUpload') {
+      if (tag(el) !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') {
+        return { error: `Element ${id} is not a file input.`, code: 'CANNOT_ACT' };
+      }
+      if (isDisabled(el)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
+      if (Number(opts.fileCount) > 1 && !el.multiple) {
+        return { error: `Element ${id} does not accept multiple files.`, code: 'CANNOT_ACT' };
+      }
+      if (opts.clear) { el.removeAttribute('data-robber-upload'); return { ok: true }; }
+      el.setAttribute('data-robber-upload', String(opts.marker || ''));
+      return { ok: true, perfBefore, urlBefore };
+    }
+
     if (opts.action === 'submit') {
       const form = tag(el) === 'FORM' ? el : (el.form || el.closest?.('form'));
       if (!form || !form.isConnected) return { error: `Element ${id} is not inside a form.`, code: 'CANNOT_ACT' };
