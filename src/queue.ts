@@ -1,0 +1,85 @@
+import { Database } from "bun:sqlite";
+import { chmodSync, closeSync, openSync } from "node:fs";
+
+// Persistent job queue (pattern: linkedin-cli). One worker in the service takes jobs strictly one at a time.
+// kind: read = safe to run again; write = side effect, never re-sent once it may have reached the extension.
+export type Kind = "read" | "write";
+export type State = "queued" | "running" | "done" | "failed" | "cancelled" | "unverified";
+export type Job = {
+  id: number; tool: string; args: any; kind: Kind; state: State; result?: unknown; code?: string; error?: string;
+  timeoutMs: number; attempts: number; createdAt: number; startedAt?: number; finishedAt?: number;
+};
+export const FINAL = new Set<State>(["done", "failed", "cancelled", "unverified"]);
+const KEEP_FINAL = 1000; // ponytail: oldest finished jobs beyond this are pruned
+const MAX_RUNS = 2; // a read-only job interrupted twice is failed, not looped
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tool TEXT NOT NULL, args TEXT NOT NULL DEFAULT '{}',
+  kind TEXT NOT NULL CHECK (kind IN ('read','write')),
+  state TEXT NOT NULL CHECK (state IN ('queued','running','done','failed','cancelled','unverified')),
+  result TEXT, code TEXT, error TEXT,
+  timeout_ms INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);`;
+
+const toJob = (r: any): Job => ({
+  id: r.id, tool: r.tool, args: JSON.parse(r.args), kind: r.kind, state: r.state,
+  ...(r.result !== null && { result: JSON.parse(r.result) }), ...(r.code !== null && { code: r.code }), ...(r.error !== null && { error: r.error }),
+  timeoutMs: r.timeout_ms, attempts: r.attempts, createdAt: r.created_at,
+  ...(r.started_at !== null && { startedAt: r.started_at }), ...(r.finished_at !== null && { finishedAt: r.finished_at }),
+});
+
+export class Queue {
+  private db: Database;
+  constructor(file: string, private now = Date.now) {
+    closeSync(openSync(file, "a", 0o600)); chmodSync(file, 0o600); // sqlite would create it 644; -wal/-shm copy this mode
+    this.db = new Database(file);
+    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+    this.db.exec(SCHEMA);
+  }
+  close() { this.db.close(); }
+
+  private row(sql: string, ...p: any[]) { const r = this.db.query(sql).get(...p); return r ? toJob(r) : undefined; }
+  private end(id: number, state: State, f: { result?: unknown; code?: string; error?: string } = {}): Job {
+    const j = this.row("UPDATE jobs SET state=?, result=?, code=?, error=?, finished_at=? WHERE id=? RETURNING *",
+      state, f.result === undefined ? null : JSON.stringify(f.result), f.code ?? null, f.error ?? null, this.now(), id)!;
+    this.db.query(`DELETE FROM jobs WHERE state IN ('done','failed','cancelled','unverified') AND id <= (SELECT id FROM jobs WHERE state IN ('done','failed','cancelled','unverified') ORDER BY id DESC LIMIT 1 OFFSET ?)`).run(KEEP_FINAL);
+    return j;
+  }
+
+  enqueue(tool: string, args: object, kind: Kind, timeoutMs: number): Job {
+    return this.row("INSERT INTO jobs (tool,args,kind,state,timeout_ms,created_at) VALUES (?,?,?,'queued',?,?) RETURNING *", tool, JSON.stringify(args), kind, timeoutMs, this.now())!;
+  }
+  get(id: number) { return this.row("SELECT * FROM jobs WHERE id=?", id); }
+  next() { return this.row("SELECT * FROM jobs WHERE state='queued' ORDER BY id LIMIT 1"); }
+  list(state?: string, limit = 50) {
+    const rows = state ? this.db.query("SELECT * FROM jobs WHERE state=? ORDER BY id DESC LIMIT ?").all(state, limit) : this.db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?").all(limit);
+    return rows.map(toJob);
+  }
+  counts() { return Object.fromEntries((this.db.query("SELECT state, COUNT(*) n FROM jobs GROUP BY state").all() as any[]).map((r) => [r.state, r.n])); }
+
+  start(id: number) {
+    return !!this.row("UPDATE jobs SET state='running', attempts=attempts+1, started_at=?, finished_at=NULL, code=NULL, error=NULL WHERE id=? AND state='queued' RETURNING *", this.now(), id);
+  }
+  finish(id: number, result: unknown) { return this.end(id, "done", { result }); }
+  // A side-effect job that timed out may have run: unverified, not failed.
+  fail(id: number, code: string, error: string) { return this.end(id, code === "TIMEOUT" && this.get(id)?.kind === "write" ? "unverified" : "failed", { code, error }); }
+  cancel(id: number, code?: string, error?: string) {
+    return this.row("UPDATE jobs SET state='cancelled', code=?, error=?, finished_at=? WHERE id=? AND state='queued' RETURNING *", code ?? null, error ?? null, this.now(), id);
+  }
+
+  // The run was cut off (extension gone, service stopped/died) with no answer.
+  interrupt(id: number, why: string): Job {
+    const j = this.get(id)!;
+    if (j.kind === "write") return this.end(id, "unverified", { code: "UNVERIFIED", error: why });
+    if (j.attempts >= MAX_RUNS) return this.end(id, "failed", { code: "INTERRUPTED", error: `${why} (interrupted ${j.attempts} times)` });
+    return this.row("UPDATE jobs SET state='queued', error=? WHERE id=? RETURNING *", why, id)!;
+  }
+  recover() { for (const j of this.list("running", 1e9)) this.interrupt(j.id, "service restarted while the job was running"); }
+}
+
+// JSON view: ISO timestamps.
+const iso = (t?: number) => (t === undefined ? undefined : new Date(t).toISOString());
+export const view = (j: Job) => ({ ...j, createdAt: iso(j.createdAt), startedAt: iso(j.startedAt), finishedAt: iso(j.finishedAt) });

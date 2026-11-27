@@ -34,8 +34,11 @@ const VIEWS: Record<string, (v: any) => string> = {
   "service status": (s) => s.running
     ? [`Service: running on 127.0.0.1:${s.port} (v${s.version}, pid ${s.pid})${s.alreadyRunning ? " - was already running" : ""}`,
        `Extension: ${!s.connected ? `not connected (expected id ${s.expectedExtensionId ?? "?"})`
-         : s.compatible ? `connected (v${s.extension}, id ${s.extensionId ?? "?"})`
+         : s.compatible ? (s.authenticated ? `connected and paired (v${s.extension}, id ${s.extensionId ?? "?"})`
+           : s.auth === "failed" ? `connected, auth failed (wrong or revoked secret). Pair again: \`robber extension pair\`.`
+           : `connected, not paired. Run \`robber extension pair\` and paste the code into the robber bridge popup.`)
          : `connected but rejected: version mismatch, extension v${s.extension ?? "?"} vs service v${s.version} (same major.minor required). Run \`robber extension install\`, then \`robber extension reload\`.`}`,
+       ...(s.queue ? [`Queue: ${Object.entries(s.queue).map(([k, n]) => `${n} ${k}`).join(", ") || "empty"}`] : []),
        ...(s.portMismatch ? [`Note: config port is ${s.configuredPort}; restart the service to apply it.`] : [])].join("\n")
     : s.portInUse ? `Service: not running. ${s.error}\nHint: ${s.hint}` : `Service: not running (port ${s.port}). Start it with \`robber service start\`.`,
 };
@@ -44,6 +47,12 @@ VIEWS.doctor = (d) => [...d.checks.flatMap((c: any) => [`${c.ok ? "ok  " : "FAIL
   "", d.ok ? "All checks passed." : "Some checks failed."].join("\n");
 VIEWS["extension install"] = (r) => [`Extension ${r.version} ${r.changed ? "installed" : "unchanged"} at ${r.path}`, `ID: ${r.extensionId}`,
   ...(r.backup ? [`Previous folder kept at ${r.backup}`] : []), "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");
+
+VIEWS["extension pair"] = (r) => [`Pairing code: ${r.code}`, `Valid until ${new Date(r.expiresAt).toLocaleTimeString()} (10 min), single use.${r.paired ? " Pairing again replaces the current secret." : ""}`,
+  "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");
+VIEWS["queue list"] = (r) => r.jobs.length
+  ? r.jobs.map((j: any) => `#${String(j.id).padEnd(5)} ${j.state.padEnd(10)} ${j.tool.padEnd(10)} ${j.createdAt}${j.error ? `  ${j.code ? j.code + ": " : ""}${j.error}` : ""}`).join("\n")
+  : "(no jobs)";
 
 export const renderText = (key: string, v: unknown) => (VIEWS[key] ? VIEWS[key]!(v) : lines(v).join("\n"));
 

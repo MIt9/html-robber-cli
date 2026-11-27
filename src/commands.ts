@@ -1,5 +1,6 @@
-import { configCommand } from "./config";
-import { serviceCommand } from "./ctl";
+import { rpc } from "./client";
+import { configCommand, loadCfg } from "./config";
+import { live, serviceCommand } from "./ctl";
 import { doctor } from "./doctor";
 import { extensionCommand } from "./ext";
 
@@ -19,6 +20,9 @@ export type Cmd = {
 };
 
 const KEY_ARG: Arg = { name: "key", description: "Config key (port)" };
+const ID_ARG: Arg = { name: "id", description: "Job id (from `robber queue list`)", required: true };
+const STATES = ["queued", "running", "done", "failed", "cancelled", "unverified"] as const;
+const queue = (p: object) => rpc("queue", p, live(loadCfg())); // the running port, even after `config set port`
 
 export const COMMANDS: Record<string, Cmd> = {
   "service start": {
@@ -78,6 +82,42 @@ export const COMMANDS: Record<string, Cmd> = {
     description: "Ask the connected extension to reload itself (after `extension install`); works even when its version was rejected",
     sideEffect: "local", output: "{sent:true}; NOT_CONNECTED (exit 4) when no extension is connected", examples: ["robber extension reload"],
     run: () => extensionCommand("reload"),
+  },
+  "extension pair": {
+    description: "Print a one-time pairing code (10 min, single use) to paste into the robber bridge popup; replaces any earlier pairing",
+    sideEffect: "local", output: "{code, expiresAt, paired, steps}", examples: ["robber extension pair"],
+    run: () => extensionCommand("pair"),
+  },
+  "extension unpair": {
+    description: "Revoke the pairing secret; the extension must pair again before it gets any job",
+    sideEffect: "local", output: "{unpaired:true, wasPaired}", examples: ["robber extension unpair"],
+    run: () => extensionCommand("unpair"),
+  },
+  "extension ping": {
+    description: "Round trip through the queue to the paired extension: returns its version and open tab count",
+    options: { timeout: { type: "string", description: "Milliseconds to wait for the extension's answer (100-600000)", default: "10000" } },
+    sideEffect: "none", output: "{version, tabs}; NOT_CONNECTED (exit 4) when no paired extension is connected; TIMEOUT (exit 1)",
+    examples: ["robber extension ping"],
+    run: ({ opts }) => extensionCommand("ping", { timeout: opts.timeout as string }),
+  },
+  "queue list": {
+    description: "Show the latest 50 jobs (newest first) with state and counts per state",
+    options: { state: { type: "string", description: "Only jobs in this state", values: STATES } },
+    sideEffect: "none", output: "{jobs:[{id, tool, kind, state, result, code, error, attempts, createdAt, startedAt, finishedAt}], counts}",
+    examples: ["robber queue list", "robber queue list --state unverified"],
+    run: ({ opts }) => queue({ op: "list", state: opts.state }),
+  },
+  "queue show": {
+    description: "Show one job with its args, result or error",
+    args: [ID_ARG], sideEffect: "none", output: "{id, tool, kind, state, args, result, code, error, ...}; NOT_FOUND",
+    examples: ["robber queue show 12"],
+    run: ({ args }) => queue({ op: "show", id: args[0] }),
+  },
+  "queue cancel": {
+    description: "Cancel a job that has not started yet (state queued); its waiting caller gets CANCELLED",
+    args: [ID_ARG], sideEffect: "local", output: "The cancelled job; INVALID_STATE when it is not queued",
+    examples: ["robber queue cancel 12"],
+    run: ({ args }) => queue({ op: "cancel", id: args[0] }),
   },
 };
 

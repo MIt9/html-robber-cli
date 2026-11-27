@@ -25,15 +25,21 @@ export async function doctor() {
     st.portMismatch ? "Restart to apply the configured port: `robber service stop && robber service start`, and set the same port in the extension popup."
       : "Pick another port: `robber config set port N`, start the service and enter the same port in the extension popup.");
 
-  const dm = mode(cfg.dir), tm = mode(join(cfg.dir, "token"));
-  const bad = [dm === null ? `${cfg.dir} missing` : dm !== 0o700 && `${cfg.dir} is ${dm.toString(8)}, want 700`, tm !== null && tm !== 0o600 && `token is ${tm.toString(8)}, want 600`].filter(Boolean);
-  add("state dir", !bad.length, bad.length ? bad.join("; ") : `${cfg.dir} 700, token ${tm === null ? "not created yet" : "600"}`,
-    dm === null ? "Run `robber service start` (creates it with the right modes)." : `chmod 700 "${cfg.dir}"` + (tm !== null ? ` && chmod 600 "${join(cfg.dir, "token")}"` : ""));
+  const dm = mode(cfg.dir), files = ["token", "ext-secret", "queue.db"].map((f) => ({ f, p: join(cfg.dir, f), m: mode(join(cfg.dir, f)) }));
+  const loose = files.filter((x) => x.m !== null && x.m !== 0o600);
+  const bad = [dm === null ? `${cfg.dir} missing` : dm !== 0o700 && `${cfg.dir} is ${dm.toString(8)}, want 700`, ...loose.map((x) => `${x.f} is ${x.m!.toString(8)}, want 600`)].filter(Boolean);
+  add("state dir", !bad.length, bad.length ? bad.join("; ") : `${cfg.dir} 700, ${files.map((x) => `${x.f} ${x.m === null ? "absent" : "600"}`).join(", ")}`,
+    dm === null ? "Run `robber service start` (creates it with the right modes)." : [`chmod 700 "${cfg.dir}"`, ...loose.map((x) => `chmod 600 "${x.p}"`)].join(" && "));
 
   add("service", !!st.running, st.running ? `running, pid ${st.pid}, port ${st.port}` : st.error ?? "not running", st.hint ?? "Run `robber service start`.");
 
   add("extension connected", !!st.connected, st.connected ? `id ${st.extensionId ?? "?"}` : `not connected${st.running ? "" : " (service down)"}; expected id ${st.expectedExtensionId ?? "?"}`,
     "Run `robber extension install` and load it in Chrome; check the port in its popup matches `robber service status`.");
+
+  add("paired", !!st.paired && !!st.authenticated,
+    !st.running ? "service down" : !st.paired ? "service has no pairing secret" : !st.connected ? "secret present; extension not connected"
+      : st.authenticated ? "extension authenticated by challenge-response" : `extension ${st.auth === "failed" ? "failed authentication" : "not paired"}`,
+    st.running ? "Run `robber extension pair` and paste the code into the robber bridge popup." : "Run `robber service start`, then `robber extension pair`.");
 
   const f = folderState(cfg.dir);
   add("extension files", f.upToDate, f.installed ? `${f.path}: ${f.version}, bundled ${f.bundledVersion}${f.upToDate ? ", identical" : ", differs"}` : `${f.path} not installed`,

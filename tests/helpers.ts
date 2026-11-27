@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VERSION } from "../src/config";
@@ -13,22 +13,52 @@ export async function until(fn: () => unknown, ms = 3000) {
   throw new Error("until: timed out");
 }
 
-// Fake extension over the real /ext WebSocket. Default origin = the pinned ID of the bundled manifest.
-export async function fakeExt(port: number, o: { version?: string | null; origin?: string } = {}) {
-  const { version = VERSION, origin = `chrome-extension://${pinnedId()}` } = o;
+const proto = require("../extension/protocol.js");
+type Tool = (args: any) => unknown;
+export const DEFAULT_TOOLS: Record<string, Tool> = { ping: () => ({ version: VERSION, tabs: 3 }) };
+
+// Fake extension over the real /ext WebSocket, driven by the real extension/protocol.js (handshake, pairing, call gate).
+// Default origin = the pinned ID of the bundled manifest. `secret` = previously paired, `code` = pair now.
+// `port` in the transcript defaults to the socket port (override to simulate a relay).
+export async function fakeExt(port: number, o: { version?: string | null; origin?: string; secret?: string | null; code?: string | null; tools?: Record<string, Tool>; transcriptPort?: number } = {}) {
+  const { version = VERSION, origin = `chrome-extension://${pinnedId()}`, tools = DEFAULT_TOOLS } = o;
+  const st: any = { version, port: o.transcriptPort ?? port, nonce: proto.newNonce(), secret: o.secret ?? null, code: o.code ? proto.normCode(o.code) : null, ns: null, trusted: false, authed: false, blocked: false };
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ext`, { headers: { Origin: origin } } as any);
-  const received: any[] = [];
+  const received: any[] = [], sent: any[] = [], stored: Record<string, any> = {}, calls: any[] = [];
+  const send = (m: unknown) => { sent.push(m); ws.send(JSON.stringify(m)); };
+  let chain = Promise.resolve();
   ws.onmessage = (e) => {
-    const m = JSON.parse(String(e.data));
-    received.push(m);
-    if (m.type === "ping") ws.send('{"type":"pong"}');
+    chain = chain.then(async () => {
+      const m = JSON.parse(String(e.data));
+      received.push(m);
+      const fx = await proto.onServerMessage(m, st);
+      Object.assign(st, fx.state ?? {});
+      Object.assign(stored, fx.set ?? {});
+      if (fx.send) send(fx.send);
+      if (fx.run) {
+        calls.push(fx.run);
+        const { id, tool, args } = fx.run;
+        // not awaited: a held tool must not block later messages (like background.js)
+        void (async () => { try { send({ id, result: await tools[tool]!(args) }); } catch (err: any) { send({ id, error: String(err?.message ?? err) }); } })();
+      }
+    });
   };
   await new Promise<void>((res, rej) => { ws.onopen = () => res(); ws.onerror = () => rej(new Error("ws refused")); });
   if (version !== null) {
-    ws.send(JSON.stringify({ type: "hello", version, extensionId: "fake" }));
+    send(proto.helloMsg(st, "fake"));
     await until(() => received.some((m) => m.type === "hello" || m.type === "reject"));
+    await until(() => stored.robber_auth && !["pairing", "proving"].includes(stored.robber_auth));
   }
-  return { ws, received, close: () => ws.close() };
+  return { ws, received, sent, stored, calls, st, close: () => ws.close() };
+}
+
+// `extension pair` + a fake extension that pastes the code. Returns the extension (st.secret = the paired secret).
+export async function pairedExt(svc: { port: number; run: (...a: string[]) => Promise<any> }, o: Parameters<typeof fakeExt>[1] = {}) {
+  const r = await svc.run("extension", "pair");
+  if (r.code !== 0) throw new Error(`pair failed: ${r.err}`);
+  const e = await fakeExt(svc.port, { ...o, code: r.json.code });
+  if (e.stored.robber_auth !== "ok") throw new Error(`pairing did not complete: ${e.stored.robber_auth}`);
+  return e;
 }
 
 export async function freePort() {
@@ -38,6 +68,7 @@ export async function freePort() {
   return p;
 }
 
+export const readPid = (dir: string) => Number(readFileSync(join(dir, "service.pid"), "utf8"));
 export const tmpDir = () => mkdtempSync(join(tmpdir(), "robber-"));
 
 export async function cli(args: string[], env: Record<string, string> = {}) {

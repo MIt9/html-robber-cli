@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { rpc } from "./client";
 import { ensureDir, loadCfg } from "./config";
 import { live } from "./ctl";
-import { CliError } from "./errors";
+import { CliError, usage } from "./errors";
 
 // Chrome extension ID = first 16 bytes of sha256(DER public key), hex nibbles 0-9a-f -> a-p.
 export const extensionId = (keyB64: string) =>
@@ -80,10 +80,25 @@ export function installExtension(files: Files, dest: string) {
 
 const quiet = (cmd: string[], stdin?: Buffer) => { try { return Bun.spawnSync(cmd, { stdin, stdout: "ignore", stderr: "ignore" }).exitCode === 0; } catch { return false; } };
 
-export async function extensionCommand(cmd: "install" | "path" | "reload", opts: { open?: boolean } = {}): Promise<unknown> {
+export async function extensionCommand(cmd: "install" | "path" | "reload" | "pair" | "unpair" | "ping", opts: { open?: boolean; timeout?: string } = {}): Promise<unknown> {
   const cfg = loadCfg(), path = extDir(cfg.dir);
   if (cmd === "path") { const f = folderState(cfg.dir); return { path, installed: f.installed, upToDate: f.upToDate }; }
-  if (cmd === "reload") return rpc("reloadExtension", {}, live(cfg)); // the running port, even after `config set port`
+  // the running port, even after `config set port`
+  if (cmd === "reload") return rpc("reloadExtension", {}, live(cfg));
+  if (cmd === "unpair") return rpc("unpair", {}, live(cfg));
+  if (cmd === "ping") {
+    const t = opts.timeout ?? "10000";
+    if (!/^\d+$/.test(t)) usage("--timeout must be a number of milliseconds (100-600000)");
+    return rpc("call", { tool: "ping", timeoutMs: Number(t) }, live(cfg));
+  }
+  if (cmd === "pair") {
+    const r = await rpc("pair", {}, live(cfg));
+    return { ...r, steps: [
+      "In Chrome click the robber bridge icon to open its popup (puzzle piece menu if it is not pinned)",
+      `Paste the code ${r.code} into "Pairing code" and click Pair`,
+      "Check: `robber extension ping` returns the extension version",
+    ] };
+  }
   const files = bundled();
   ensureDir(cfg.dir); // 700: doctor checks it
   const r = installExtension(files, path);

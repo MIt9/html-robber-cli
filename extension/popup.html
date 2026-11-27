@@ -7,12 +7,18 @@
     .row { margin: 4px 0; }
     .err { color: #b00020; }
     input { width: 90px; }
+    #code { width: 160px; font-family: ui-monospace, monospace; }
     code { font-size: 11px; word-break: break-all; }
   </style>
 </head>
 <body>
   <div class="row"><b>robber bridge</b> <span id="version"></span></div>
   <div class="row" id="status">…</div>
+  <div class="row" id="auth"></div>
+  <form id="pairForm" class="row">
+    Pairing code: <input id="code" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false"> <button>Pair</button>
+  </form>
+  <div id="codeErr" class="row err" hidden></div>
   <div class="row">ID: <code id="id"></code></div>
   <form id="portForm" class="row">
     Port: <input id="port" placeholder="47891"> <button>Save</button>

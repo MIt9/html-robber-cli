@@ -37,13 +37,42 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 - **Service**: binds `127.0.0.1:47891`. Owns queue, HALT, serialisation, safety rules, site cache,
   secret redaction, file reads for upload, Laya calls. One owner via pid/lock file.
 - **Extension**: dumb adapter — snapshot, act, network capture, structured errors. Holds no safety rules.
-  Accepts connections only from its pinned origin. Protocol: `hello{version}`, `reject{reason}`,
-  `resume`, `reload`; compatibility by `major.minor`.
+  Accepts connections only from its pinned origin. Protocol: `hello{version, nonce}`, `reject{reason}`,
+  `pair`/`paired`, `auth`/`ready`, `resume`, `reload`, calls `{id, tool, args}`; compatibility by `major.minor`.
 - **State dir**: `~/.html-robber` (mode 700, env override `ROBBER_HOME`), token file 600.
   - `sites/<host>.json` — cached site map (pages, forms, endpoints, embedded data keys, locators).
   - `net/<session>.json` — redacted network recordings.
-  - queue DB (`bun:sqlite`).
+  - `queue.db` (`bun:sqlite`, 600), `ext-secret` (pairing secret, 600).
 - **Versions**: one version in `package.json` and `extension/manifest.json`, bumped together on every change.
+
+## Queue
+
+- Every service → extension call is a job in `queue.db`: id, tool, args, kind (`read` | `write`), state
+  (`queued|running|done|failed|cancelled|unverified`), result, code, error, attempts, created/started/finished.
+- One worker, strictly one job at a time, FIFO; runs only while a paired, authenticated, version-compatible
+  extension is connected. The CLI enqueues and waits (synchronous for the caller); per-job timeout → `TIMEOUT`;
+  a job not started within timeout + 60 s is cancelled with `TIMEOUT`.
+- Interrupted (extension disconnect, service stop or crash): `read` → requeued (at most 2 runs, then `failed`
+  `INTERRUPTED`); `write` → `unverified`, never re-sent. A `write` job that times out is `unverified` too.
+- `queue cancel` only for `queued` jobs; the waiting caller gets `CANCELLED`. Last 1000 finished jobs kept.
+
+## Pairing (mutual)
+
+- `robber extension pair` → one-time code (16 chars, 80 bits, 10 min, single use, burned after 5 wrong tries,
+  service memory only) → user pastes it into the popup.
+- Every socket: extension `hello{version, nonce:ne}` → service `hello|reject{nonce:ns, paired, proof?}`.
+  Transcript `T(label) = label|port|ne|ns`; all proofs are HMAC-SHA256 over it. The port binds proofs to the
+  socket, so a listener on another port cannot relay a real handshake.
+- Pairing: extension sends `pair{proof: HMAC(code, T(pair-ext))}` (code never sent); service checks it, makes a
+  32-byte secret, replies `paired{proof: HMAC(code, T(pair-svc)), box: secret XOR HMAC(code, T(pair-key))}`.
+  The extension checks the proof before storing the secret (`chrome.storage.local` `robber_secret`).
+- Later connects: service sends `proof = HMAC(secret, T(svc))` with its hello; the extension verifies it and
+  only then answers `auth{proof: HMAC(secret, T(ext))}`; service replies `ready` or `authFailed`. The secret is
+  never sent after pairing. One auth/pair attempt per socket.
+- Until authenticated: no jobs to the socket; `service status` shows `connected, not paired` / `auth failed`.
+  The extension runs no tool and obeys no `reload`/`resume` from a service that has not proved the secret
+  (badge `!`). An unauthenticated newcomer never replaces an authenticated socket.
+- `robber extension unpair` deletes the secret and drops the socket. Origin pinning stays as an extra layer.
 
 ## Tabs
 

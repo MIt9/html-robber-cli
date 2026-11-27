@@ -1,8 +1,20 @@
 const $ = (id) => document.getElementById(id);
 const VERSION = chrome.runtime.getManifest().version;
 
+const AUTH_TEXT = {
+  ok: ['Paired, service verified', ''],
+  proving: ['Verifying the service…', ''],
+  pairing: ['Pairing…', ''],
+  not_paired: ['Not paired. Run `robber extension pair` and paste the code below.', 'err'],
+  service_unpaired: ['Service is not paired (unpaired?). Run `robber extension pair` and paste the code below.', 'err'],
+  bad_service: ['Service failed its proof: NOT trusted, nothing runs. Another program on this port? Check `robber service status`, or pair again.', 'err'],
+  rejected: ['Service rejected this extension (secret revoked?). Pair again.', 'err'],
+  pair_failed: ['Pairing failed (wrong, used or expired code). Run `robber extension pair` for a new code.', 'err'],
+  no_proof: ['Service sent no proof: NOT trusted.', 'err'],
+};
+
 async function refresh() {
-  const s = await chrome.storage.local.get(['robber_port', 'robber_connected', 'robber_serverVersion', 'robber_rejected', 'robber_url']);
+  const s = await chrome.storage.local.get(['robber_port', 'robber_connected', 'robber_serverVersion', 'robber_rejected', 'robber_url', 'robber_auth']);
   $('version').textContent = `v${VERSION}`;
   $('id').textContent = chrome.runtime.id;
   $('port').placeholder = String(parsePort(s.robber_port) ?? DEFAULT_PORT);
@@ -12,6 +24,9 @@ async function refresh() {
     st.className = 'row err';
     st.textContent = `Rejected: service v${s.robber_rejected.serverVersion ?? '?'} needs the same major.minor as v${VERSION}. Run \`robber extension install\` and reload.`;
   } else st.textContent = s.robber_connected ? `Connected to ${s.robber_url} (service v${s.robber_serverVersion ?? '?'})` : `Not connected (${wsUrl(s.robber_port)}). Run \`robber service start\`.`;
+  const [text, cls] = AUTH_TEXT[s.robber_auth] ?? ['', ''];
+  $('auth').textContent = s.robber_connected ? text : '';
+  $('auth').className = `row ${cls}`;
 }
 
 $('portForm').onsubmit = async (e) => {
@@ -23,6 +38,15 @@ $('portForm').onsubmit = async (e) => {
   $('port').value = '';
   chrome.runtime.sendMessage('reconnectNow').catch(() => {});
   setTimeout(refresh, 500);
+};
+
+$('pairForm').onsubmit = (e) => {
+  e.preventDefault();
+  const code = normCode($('code').value);
+  $('codeErr').hidden = code !== null;
+  if (code === null) return ($('codeErr').textContent = 'Code looks like XXXX-XXXX-XXXX-XXXX (from `robber extension pair`)');
+  $('code').value = '';
+  chrome.runtime.sendMessage({ type: 'pair', code }).catch(() => {});
 };
 chrome.storage.onChanged.addListener(refresh);
 refresh();

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import { extensionId, folderState, installExtension, pinnedId } from "../src/ext";
 import pkg from "../package.json";
-import { cli, fakeExt, freePort, ROOT, sleep, startSvc, tmpDir, until, VERSION } from "./helpers";
+import { cli, fakeExt, freePort, pairedExt, ROOT, sleep, startSvc, tmpDir, until, VERSION } from "./helpers";
 
 const [MAJ, MIN] = VERSION.split(".").map(Number) as [number, number];
 const PATCH = `${MAJ}.${MIN}.9`, NEXT_MINOR = `${MAJ}.${MIN + 1}.0`;
@@ -66,7 +66,8 @@ describe("/ext WebSocket", () => {
     const svc = await startSvc();
     try {
       const ok = await fakeExt(svc.port, { version: PATCH });
-      expect(ok.received[0]).toEqual({ type: "hello", version: VERSION });
+      expect(ok.received[0]).toMatchObject({ type: "hello", version: VERSION, paired: false });
+      expect(ok.received[0].nonce).toMatch(/^[0-9a-f]{32}$/);
       expect((await svc.run("service", "status")).json).toMatchObject({ connected: true, compatible: true, extension: PATCH });
       ok.close();
       const bad = await fakeExt(svc.port, { version: NEXT_MINOR });
@@ -167,7 +168,7 @@ describe("doctor", () => {
     expect(r.code).toBe(1);
     expect(r.json.ok).toBe(false);
     const names = r.json.checks.map((c: any) => c.name);
-    for (const n of ["versions", "port", "state dir", "service", "extension connected", "extension files", "chrome"]) expect(names).toContain(n);
+    for (const n of ["versions", "port", "state dir", "service", "extension connected", "paired", "extension files", "chrome"]) expect(names).toContain(n);
     for (const c of r.json.checks.filter((c: any) => !c.ok)) expect(c.fix, c.name).toBeTruthy();
     const t = await cli(["doctor", "--text"], env);
     expect(t.code).toBe(1);
@@ -179,10 +180,10 @@ describe("doctor", () => {
     const svc = await startSvc(), bin = fakeBin();
     try {
       await cli(["extension", "install"], { ...svc.env, PATH: bin.PATH });
-      const e = await fakeExt(svc.port, { version: PATCH });
+      const e = await pairedExt(svc, { version: PATCH });
       const r = await svc.run("doctor");
       const by = Object.fromEntries(r.json.checks.map((c: any) => [c.name, c]));
-      for (const n of ["versions", "port", "state dir", "service", "extension connected", "extension files"]) expect(by[n].ok, n).toBe(true);
+      for (const n of ["versions", "port", "state dir", "service", "extension connected", "paired", "extension files"]) expect(by[n].ok, n).toBe(true);
       expect(by.versions.detail).toContain(PATCH);
       e.close();
       await until(async () => (await svc.run("service", "status")).json.connected === false);

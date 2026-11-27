@@ -47,8 +47,10 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 | `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |
 | `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | implemented |
 | `extension install\|path\|reload` | unpacked extension location + load steps; `reload` asks the connected extension to reload | v1 | implemented |
+| `extension pair\|unpair` | one-time pairing code (10 min, single use) to paste into the popup / revoke the secret | v1 | implemented |
+| `extension ping` | `{version, tabs}` through the queue (`--timeout ms`) | v1 | implemented |
 | `update [--check]` | version info / update | v1 | planned |
-| `queue list\|show\|cancel` | jobs, state, result | v1 | planned |
+| `queue list\|show\|cancel` | jobs (`--state`), one job, cancel a queued job | v1 | implemented |
 
 ## Later
 
@@ -66,8 +68,9 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 |---|---|---|
 | `USAGE` | 2 | bad args / conflicting flags |
 | `HALT` | 3 | login wall / captcha / checkpoint; `service resume` required |
-| `NOT_CONNECTED` | 4 | extension not connected |
+| `NOT_CONNECTED` | 4 | extension not connected, not paired or failed authentication |
 | `STALE_REF` | 5 | element id from an old snapshot; run `snap` |
 | `SERVICE_UNAVAILABLE`, `UNAUTHORIZED` | 6 | service not running / token rejected |
 | `PORT_IN_USE` | 8 | port owned by another process (port + PID + hint) |
-| `TIMEOUT`, `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |
+| `TIMEOUT`, `CANCELLED`, `UNVERIFIED`, `INTERRUPTED`, `INVALID_STATE`, `EXTENSION_ERROR` | 1 | job outcomes (see `queue show`) |
+| `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |
