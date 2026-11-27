@@ -5,6 +5,7 @@ import { live, serviceCommand } from "./ctl";
 import { doctor } from "./doctor";
 import { usage } from "./errors";
 import { extensionCommand, folderState } from "./ext";
+import { updateCommand } from "./update";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
 export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
@@ -265,6 +266,13 @@ export const COMMANDS: Record<string, Cmd> = {
     description: "Check versions, port, state dir modes, service, extension connection and files, Chrome; exit 1 on any failure",
     sideEffect: "none", output: "{ok, checks:[{name, ok, detail, fix}]}", examples: ["robber doctor"],
     run: () => doctor(),
+  },
+  update: {
+    description: "Check for and safely install a newer robber release from a configured integrity-checked feed",
+    options: { check: { type: "boolean", description: "Check for updates without installing" } },
+    sideEffect: "local", output: "{configured, currentVersion, latestVersion?, updateAvailable}; update installs a verified release archive",
+    examples: ["robber update --check", "robber update"],
+    run: ({ opts }) => updateCommand(!!opts.check),
   },
   "extension install": {
     description: "Copy the bundled extension to <state dir>/extension and print the Load unpacked steps",

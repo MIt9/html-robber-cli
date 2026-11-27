@@ -10,10 +10,10 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
-| `open <url>` | `--tab active`, `--full` (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | implemented |
-| `snap` | `--full` (no truncation) | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | implemented |
+| `open <url>` | `--tab active`, `--full` (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | verified |
+| `snap` | `--full` (no truncation) | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | verified |
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | implemented |
-| `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | implemented |
+| `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | verified |
 | `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | implemented |
 | `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators | none | v1 | implemented |
 | `site clear <host>` | | removes cache file | none (local) | v1 | implemented |
@@ -53,6 +53,7 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | `service resume` | clears HALT | v1 | implemented |
 | `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |
 | `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | implemented |
+| `update [--check]` | `ROBBER_UPDATE_MANIFEST_URL` points to publisher HTTPS `latest.json` | current/latest version; verified platform archive update for compiled installs | local | v1 | implemented |
 | `extension install\|path\|reload` | unpacked extension location + load steps; `reload` asks the connected extension to reload | v1 | implemented |
 | `extension pair\|unpair` | one-time pairing code (10 min, single use) to paste into the popup / revoke the secret | v1 | implemented |
 | `extension ping` | `{version, tabs}` through the queue (`--timeout ms`) | v1 | implemented |
