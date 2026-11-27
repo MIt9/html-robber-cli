@@ -4,11 +4,11 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** verified live 2026-11-27
 
-- [ ] Service starts/reuses the `laya-cli serve` daemon; flags come from config (`laya.router`)
-- [ ] Candidates built from snapshot: role, name, type, nearby label, form context
-- [ ] Returns top-3 (`--top N`) with confidence and `confident` flag; below `laya.threshold` → top-10, `confident: false`, no action
-- [ ] `--form <id>` limits candidates to one form
-- [ ] Laya unavailable → text-match ranking, `laya: false`; `LAYA_UNAVAILABLE` only if nothing can be returned
-- [ ] Measured: `--router` speed and quality on 1–2 Ukrainian pages; defaults for `laya.router` and `laya.threshold` chosen from 3–4 real sites and recorded in SPEC
+- [x] Service starts/reuses the `laya-cli serve` daemon; flags come from config (`laya.router`)
+- [x] Candidates built from snapshot: role, name, type, nearby label, form context
+- [x] Returns top-3 (`--top N`) with confidence and `confident` flag; below `laya.threshold` → top-10, `confident: false`, no action
+- [x] `--form <id>` limits candidates to one form
+- [x] Laya unavailable → text-match ranking, `laya: false`; `LAYA_UNAVAILABLE` only if nothing can be returned
+- [x] Measured: `--router` speed and quality on 1–2 Ukrainian pages; defaults for `laya.router` and `laya.threshold` chosen from 3–4 real sites and recorded in SPEC

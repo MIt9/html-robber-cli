@@ -130,7 +130,7 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 - Laya never acts by itself. Also used by `form fill` to map data keys to fields.
 - Daemon not running → service starts it; Laya unavailable → `find` falls back to returning candidates
   ranked by simple text match, flagged `laya: false`.
-- Open check: `--router` speed/quality on 1–2 Ukrainian pages before fixing the default.
+- Defaults (measured 2026-11-27 on `httpbin.org/forms/post` and `uk.wikipedia.org/wiki/HTTP`): `laya.router = true`, `laya.threshold = 0.55`. Cold daemon start ~17.5s; warm `find` via `laya-cli serve --router` takes ~2.3–3.8s (hybrid Laya + lexical scoring on up to 30 pre-filtered candidates: `submit order` 0.74, `пошук у вікіпедії` 0.70, `увійти` 0.82; ambiguous `customer email` 0.54 → `confident: false` top-10).
 
 ## Actions and safety
 

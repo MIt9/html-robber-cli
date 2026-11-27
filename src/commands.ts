@@ -20,7 +20,7 @@ export type Cmd = {
   run: (c: Ctx) => unknown;
 };
 
-const KEY_ARG: Arg = { name: "key", description: "Config key (port)" };
+const KEY_ARG: Arg = { name: "key", description: "Config key (port, laya.threshold, laya.router)" };
 const ID_ARG: Arg = { name: "id", description: "Job id (from `robber queue list`)", required: true };
 const STATES = ["queued", "running", "done", "failed", "cancelled", "unverified"] as const;
 const queue = (p: object) => rpc("queue", p, live(loadCfg())); // the running port, even after `config set port`
@@ -65,6 +65,17 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "none", output: `${SNAP_OUT}; NO_TAB when the tab was closed or nothing was opened yet`,
     examples: ["robber snap", "robber snap --full"],
     run: ({ opts }) => tool("snap", { full: !!opts.full }),
+  },
+  find: {
+    description: "Rank snapshot elements matching an intent via local Laya (or text fallback); returns top-3 or top-10 if low confidence",
+    args: [{ name: "intent", description: "Natural language description of the element to find", required: true }],
+    options: {
+      top: { type: "string", description: "Max matches to return when confident (default 3)" },
+      form: { type: "string", description: "Limit candidates to one form id (e.g. f1)" },
+    },
+    sideEffect: "none", output: "{intent, laya:boolean, confident:boolean, threshold, matches:[{id, kind, role, name, type?, href?, formId?, confidence, locators?}]}",
+    examples: ['robber find "checkout button"', 'robber find "email" --form f1 --top 3'],
+    run: ({ args, opts }) => rpc("find", { intent: args[0]!, ...(opts.top !== undefined && { top: opts.top }), ...(opts.form !== undefined && { form: opts.form }) }, live(loadCfg())),
   },
   follow: {
     description: "Follow a link from the latest snapshot by its id and return what changed (previews if flagged unless --confirm)",

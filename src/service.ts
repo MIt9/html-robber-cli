@@ -2,9 +2,10 @@ import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { isServicePid, OWN_HEADER, portInUse, PROOF_HEADER, proof, readNum } from "./client";
-import { ensureDir, VERSION, type Cfg } from "./config";
+import { ensureDir, layaRouterSource, layaThresholdSource, VERSION, type Cfg } from "./config";
 import { CliError } from "./errors";
 import { compatible, pinnedId } from "./ext";
+import { findElements } from "./find";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
 import { classify, type Action, type Target } from "./rules";
@@ -348,6 +349,36 @@ export async function startService(cfg: Cfg) {
       }
 
       return enqueueAndWait(p.tool, { ...cleanArgs, ...(expectedGen != null && { expectedGen }) }, timeoutMs);
+    },
+    find: async (p, signal) => {
+      const intent = String(p.intent ?? "").trim();
+      if (!intent) throw new CliError("USAGE", "intent must not be empty");
+      const top = p.top !== undefined ? Number(p.top) : 3;
+      if (!Number.isInteger(top) || top < 1 || top > 50) throw new CliError("USAGE", "top must be an integer 1..50");
+
+      const halt = q.getHalt();
+      if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });
+      for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
+      const haltAfterWait = q.getHalt();
+      if (haltAfterWait) throw new CliError("HALT", `Service is halted: ${haltAfterWait.reason}`, HALT_HINT, { halt: haltAfterWait });
+      if (!authed()) throw notReady();
+
+      const job = q.enqueue("snap", { full: true }, "read", TOOLS.snap!.timeout, QUEUE_WAIT_MS);
+      const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
+      signal?.addEventListener("abort", onAbort);
+      if (signal?.aborted) onAbort();
+      kick();
+      const r = await waitFor(job.id);
+      signal?.removeEventListener("abort", onAbort);
+      if (r instanceof CliError) throw r;
+      if (r.state !== "done") throw jobError(r);
+
+      return findElements(r.result, intent, {
+        top,
+        formId: p.form ? String(p.form) : undefined,
+        threshold: layaThresholdSource(cfg.dir).value,
+        router: layaRouterSource(cfg.dir).value,
+      });
     },
     queue: (p) => {
       if (p.op === "list") return { jobs: q.list(p.state).map(view), counts: q.counts() };

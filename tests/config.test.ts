@@ -34,3 +34,19 @@ test("invalid key or port -> USAGE exit 2", async () => {
   expect((await cli(["config", "set", "colour", "red"], env)).code).toBe(2);
   expect((await cli(["config", "set", "port"], env)).code).toBe(2);
 });
+
+test("laya.threshold and laya.router config keys", () => {
+  const dir = join(tmpDir(), "laya-cfg");
+  const oldHome = process.env.ROBBER_HOME;
+  try {
+    process.env.ROBBER_HOME = dir;
+    expect(configCommand("get", ["laya.threshold"])["laya.threshold"].value).toBeNumber();
+    expect(configCommand("get", ["laya.router"])["laya.router"].value).toBeBoolean();
+    expect(configCommand("set", ["laya.threshold", "0.65"])["laya.threshold"]).toEqual({ value: 0.65, source: "config" });
+    expect(configCommand("set", ["laya.router", "true"])["laya.router"]).toEqual({ value: true, source: "config" });
+    expect(configCommand("unset", ["laya.threshold"])["laya.threshold"].source).toBe("default");
+  } finally {
+    if (oldHome === undefined) delete process.env.ROBBER_HOME;
+    else process.env.ROBBER_HOME = oldHome;
+  }
+});

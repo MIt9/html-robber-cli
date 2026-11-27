@@ -109,6 +109,12 @@ VIEWS.follow = fmtDiff;
 VIEWS.click = fmtDiff;
 VIEWS.fill = fmtDiff;
 VIEWS.submit = fmtDiff;
+VIEWS.find = (r) => [
+  `Find ${JSON.stringify(r.intent)} · ${r.confident ? "confident" : "low confidence (showing up to 10)"} · laya: ${r.laya ? "true" : "false (text fallback)"}`,
+  ...(r.matches?.length
+    ? r.matches.map((m: any) => `  ${m.id} (${m.confidence.toFixed(2)}) ${m.role} ${JSON.stringify(m.name)}${m.type ? ` ${m.type}` : ""}${m.formId ? ` [${m.formId}]` : ""}${m.locators?.[0] ? `  ${cut(m.locators[0], 50)}` : ""}`)
+    : ["  (no matching candidates)"]),
+].join("\n");
 
 // Only line feeds produced by the renderer are allowed to reach a terminal.
 const terminalSafe = (s: string) => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
