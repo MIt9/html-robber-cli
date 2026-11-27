@@ -61,6 +61,14 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `extension ping` | `{version, tabs}` through the queue (`--timeout ms`) | v1 | implemented |
 | `queue list\|show\|cancel` | jobs (`--state`), one job, cancel a queued job | v1 | implemented |
 
+## Kit (build your own CLI)
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `kit init <name>` | `--dir <path>`, `--profile <path>`, `--force` | scaffolded project: profile, CLI skeleton, extension stub, docs, CI | local | v1 | implemented |
+| `kit profile validate <path>` | | normalized profile; `USAGE` when invalid | none | v1 | implemented |
+| `kit mask <url>` | `--profile <path>` | URL masked with profile session pattern and sensitive keys | none | v1 | implemented |
+
 ## Later
 
 | Command | Phase |

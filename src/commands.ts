@@ -6,6 +6,8 @@ import { doctor } from "./doctor";
 import { usage } from "./errors";
 import { extensionCommand, folderState } from "./ext";
 import { updateCommand } from "./update";
+import { initProject, loadProfile } from "./kit/scaffold";
+import { maskProfileUrl } from "./kit/profile";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
 export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
@@ -326,6 +328,38 @@ export const COMMANDS: Record<string, Cmd> = {
     args: [ID_ARG], sideEffect: "local", output: "The cancelled job; INVALID_STATE when it is not queued",
     examples: ["robber queue cancel 12"],
     run: ({ args }) => queue({ op: "cancel", id: args[0] }),
+  },
+  "kit init": {
+    description: "Scaffold a domain-specific CLI that reuses robber's public kit, profile and redaction rules",
+    args: [{ name: "name", description: "Project name (lowercase slug)", required: true }],
+    options: {
+      dir: { type: "string", description: "Target directory (default: ./<name>)" },
+      profile: { type: "string", description: "Profile JSON file (default: built-in cPanel profile)" },
+      force: { type: "boolean", description: "Overwrite generated files in a non-empty directory" },
+    },
+    sideEffect: "local", output: "{dir, files, name, profile, next}",
+    examples: ["robber kit init mypanel", "robber kit init mypanel --dir ../mypanel --profile ./profile.json"],
+    run: ({ args, opts }) => initProject({
+      name: args[0]!,
+      ...(typeof opts.dir === "string" && { dir: opts.dir }),
+      ...(typeof opts.profile === "string" && { profile: opts.profile }),
+      force: !!opts.force,
+    }),
+  },
+  "kit profile validate": {
+    description: "Validate a site profile and print the normalized result",
+    args: [{ name: "path", description: "Profile JSON file", required: true }],
+    sideEffect: "none", output: "Normalized profile JSON; USAGE when invalid",
+    examples: ["robber kit profile validate ./profile.json"],
+    run: ({ args }) => loadProfile(args[0]),
+  },
+  "kit mask": {
+    description: "Mask a URL with a site profile's session pattern and sensitive keys",
+    args: [{ name: "url", description: "URL to mask", required: true }],
+    options: { profile: { type: "string", description: "Profile JSON file (default: built-in cPanel profile)" } },
+    sideEffect: "none", output: "Masked URL string",
+    examples: ["robber kit mask 'https://host:2083/cpsess123/x?post_login=42'"],
+    run: ({ args, opts }) => maskProfileUrl(loadProfile(typeof opts.profile === "string" ? opts.profile : undefined), args[0]!),
   },
 };
 
