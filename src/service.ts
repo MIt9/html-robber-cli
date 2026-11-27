@@ -9,6 +9,7 @@ import { findElements } from "./find";
 import { planFormFill } from "./form";
 import { groupEndpoints } from "./endpoints";
 import { redactJson, redactRecord } from "./redact";
+import { clearSite, enrichSiteEndpoints, enrichSiteSnapshot, siteView } from "./site";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
 import { classify, type Action, type Target } from "./rules";
@@ -235,6 +236,12 @@ export async function startService(cfg: Cfg) {
           responseResult = { recordingId: (result as any).recordingId, requests: redactedRecords };
           safeResult = responseResult;
         }
+        try { enrichSiteEndpoints(cfg.dir, (result as any).recordingId, groupEndpoints(redactedRecords)); }
+        catch (error) { console.error("[robber] site cache network enrichment failed: " + String((error as any)?.code ?? "CANNOT_ACCESS")); }
+      }
+      if ((job.tool === "open" || job.tool === "snap") && result && typeof result === "object") {
+        try { enrichSiteSnapshot(cfg.dir, result); }
+        catch (error) { console.error("[robber] site cache page enrichment failed: " + String((error as any)?.code ?? "CANNOT_ACCESS")); }
       }
       if (job.tool === "data" && job.args.name && safeResult && typeof safeResult === "object" && "data" in safeResult) {
         const json = JSON.stringify(safeResult.data);
@@ -351,6 +358,8 @@ export async function startService(cfg: Cfg) {
       if (ext) { failPending(ext, "extension unpaired while the job was running"); ext.close(); } // reconnects and sees paired:false
       return { unpaired: true, wasPaired: was };
     },
+    siteShow: (p) => siteView(cfg.dir, p.host),
+    siteClear: (p) => clearSite(cfg.dir, p.host),
     call: async (p, signal) => {
       const halt = q.getHalt();
       if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });

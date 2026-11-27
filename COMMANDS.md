@@ -15,8 +15,8 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | implemented |
 | `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | implemented |
 | `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | implemented |
-| `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators | none | v1 | planned |
-| `site clear <host>` | | removes cache file | none (local) | v1 | planned |
+| `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators | none | v1 | implemented |
+| `site clear <host>` | | removes cache file | none (local) | v1 | implemented |
 
 ## Actions
 
@@ -36,6 +36,13 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | `net record start` | `--filter xhr,fetch,doc` | recording id (debugger attached only while recording) | local | v1 | implemented |
 | `net record stop [<id>]` | | recording id, request count; debugger detached | local | v1 | implemented |
 | `net show [<id>]` | `--summary`, `--raw` | redacted requests, or endpoint facts (params, statuses, GraphQL operation, redacted sample); text view is readable; `--raw` is transient and never stored | none | v1 | implemented |
+
+## Site cache
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `site show <host>` | | cached pages, forms, locators, embedded keys and endpoints (redacted metadata; no page values) | none | v1 | implemented |
+| `site clear <host>` | | `{host, cleared}` | local | v1 | implemented |
 
 ## Lifecycle (per skill)
 

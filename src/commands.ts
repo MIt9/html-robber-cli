@@ -108,6 +108,20 @@ export const COMMANDS: Record<string, Cmd> = {
       return tool("netShow", { ...(args[0] && { id: args[0] }), summary: !!opts.summary, raw: !!opts.raw });
     },
   },
+  "site show": {
+    description: "Show the cached reconnaissance map for a host",
+    args: [{ name: "host", description: "Hostname from a page previously visited with robber", required: true }],
+    sideEffect: "none", output: "{host, updatedAt, pages, endpoints}",
+    examples: ["robber site show example.com", "robber site show https://shop.example.com"],
+    run: ({ args }) => rpc("siteShow", { host: args[0] }, live(loadCfg())),
+  },
+  "site clear": {
+    description: "Remove the cached reconnaissance map for a host",
+    args: [{ name: "host", description: "Hostname whose cached map should be removed", required: true }],
+    sideEffect: "local", output: "{host, cleared}",
+    examples: ["robber site clear example.com"],
+    run: ({ args }) => rpc("siteClear", { host: args[0] }, live(loadCfg())),
+  },
   wait: {
     description: "Wait until one or more conditions hold on robber's current tab",
     options: {
