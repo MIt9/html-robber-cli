@@ -1,0 +1,117 @@
+import { describe, expect, test } from "bun:test";
+import { cli, fakeExt, freePort, pairedExt, startSvc, tmpDir, until, VERSION } from "./helpers";
+
+const SNAP = {
+  title: "Shop", url: "https://shop.test/login", text: "Welcome back", textLength: 12,
+  elements: [
+    { id: "e1", role: "textbox", name: "Email", type: "email", value: "", locator: "#em" },
+    { id: "e2", role: "textbox", name: "Password", type: "password", value: "***", locator: 'role=textbox[name="Password"]' },
+    { id: "e3", role: "button", name: "Sign in", type: "submit", locator: 'role=button[name="Sign in"]' },
+  ],
+  links: [{ id: "e4", text: "Forgot password?", href: "https://shop.test/forgot" }],
+  forms: [{ id: "f1", action: "https://shop.test/login", method: "post", fields: ["e1", "e2", "e3"], hidden: ["csrf"] }],
+  unsupported: [{ kind: "canvas", size: "300x150" }],
+};
+const tools = () => {
+  const seen: any[] = [];
+  return {
+    seen,
+    tools: {
+      open: (a: any) => { seen.push(["open", a]); return SNAP; },
+      snap: (a: any) => { seen.push(["snap", a]); return SNAP; },
+    },
+  };
+};
+const jobs = async (svc: any) => (await svc.run("queue", "list")).json.jobs as any[];
+
+describe("open / snap", () => {
+  test("open: normalised url goes to the extension as a read job; snapshot returned; readable text view", async () => {
+    const svc = await startSvc();
+    try {
+      const t = tools();
+      await pairedExt(svc, { tools: t.tools });
+      const r = await svc.run("open", "shop.test/login");
+      expect(r.code).toBe(0);
+      expect(r.json).toEqual(SNAP);
+      expect(t.seen[0]).toEqual(["open", { url: "https://shop.test/login", tab: "group", full: false }]);
+      expect((await jobs(svc))[0]).toMatchObject({ tool: "open", kind: "read", state: "done" });
+
+      const txt = (await svc.run("open", "https://shop.test/login", "--tab", "active", "--full", "--text")).out;
+      expect(t.seen[1]).toEqual(["open", { url: "https://shop.test/login", tab: "active", full: true }]);
+      expect(txt).toContain("Shop");
+      expect(txt).toContain("https://shop.test/login");
+      expect(txt).toContain('e3 button "Sign in"');
+      expect(txt).toContain('e2 textbox "Password" password = ***');
+      expect(txt).toContain("f1 POST https://shop.test/login");
+      expect(txt).toContain("Forgot password?");
+      expect(txt).toContain("canvas");
+    } finally { await svc.stop(); }
+  });
+
+  test("open: unsafe or bad urls and bad --tab are USAGE (exit 2), nothing enqueued", async () => {
+    const svc = await startSvc();
+    try {
+      await pairedExt(svc, { tools: tools().tools });
+      for (const u of ["javascript:alert(1)", "file:///etc/passwd", "ftp://x.test/", "chrome://settings", "http://"]) {
+        const r = await svc.run("open", u);
+        expect(r.code, u).toBe(2);
+      }
+      expect((await svc.run("open", "https://x.test", "--tab", "other")).code).toBe(2);
+      expect(await jobs(svc)).toEqual([]);
+    } finally { await svc.stop(); }
+  });
+
+  test("snap: read job on robber's current tab; --full passes through; NO_TAB has a hint", async () => {
+    const svc = await startSvc();
+    try {
+      const t = tools();
+      await pairedExt(svc, { tools: t.tools });
+      expect((await svc.run("snap")).json).toEqual(SNAP);
+      await svc.run("snap", "--full");
+      expect(t.seen).toEqual([["snap", { full: false }], ["snap", { full: true }]]);
+      expect((await jobs(svc))[0]).toMatchObject({ tool: "snap", kind: "read" });
+    } finally { await svc.stop(); }
+
+    const svc2 = await startSvc();
+    try {
+      await pairedExt(svc2, { tools: { snap: () => { throw Object.assign(new Error("robber tab was closed"), { code: "NO_TAB" }); } } });
+      const r = await svc2.run("snap");
+      expect(r.code).toBe(1);
+      expect(r.errJson.error.code).toBe("NO_TAB");
+      expect(r.errJson.error.hint).toContain("robber open");
+    } finally { await svc2.stop(); }
+  });
+});
+
+describe("carried over from 02/02b", () => {
+  test("a command waits for the extension to connect and authenticate", async () => {
+    const svc = await startSvc({ ROBBER_EXT_WAIT_MS: "8000" });
+    try {
+      const first = await pairedExt(svc);
+      first.close();
+      await until(async () => !(await svc.run("service", "status")).json.authenticated);
+      const ping = svc.run("extension", "ping");
+      await Bun.sleep(300);
+      const e = await fakeExt(svc.port, { secret: first.st.secret }); // the paired extension comes back
+      const r = await ping;
+      expect(r.code).toBe(0);
+      expect(r.json.version).toBe(VERSION);
+      e.close();
+    } finally { await svc.stop(); }
+  });
+
+  test("--version and version in --help --json", async () => {
+    expect((await cli(["--version"])).json).toEqual({ version: VERSION });
+    expect((await cli(["--version", "--text"])).out.trim()).toBe(`robber ${VERSION}`);
+    expect((await cli(["--help", "--json"])).json.version).toBe(VERSION);
+  });
+
+  test("missing extension folder: status, help and doctor say `robber extension install`", async () => {
+    const env = { ROBBER_HOME: tmpDir(), ROBBER_PORT: String(await freePort()) };
+    expect((await cli(["service", "status", "--text"], env)).out).toContain("robber extension install");
+    expect((await cli(["service", "status"], env)).json.extensionInstalled).toBe(false);
+    expect((await cli(["--help", "--text"], env)).out).toContain("robber extension install");
+    const d = (await cli(["doctor"], env)).json.checks.find((c: any) => c.name === "extension files");
+    expect(d.detail).toContain("robber extension install");
+  });
+});

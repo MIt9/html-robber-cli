@@ -92,8 +92,10 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 
 ## Tabs
 
-- Default: own tab group `robber`; does not touch the user's tabs.
-- `--tab active`: attach to the user's currently active tab (e.g. after a manual login).
+- Default: own tab group `robber`; does not touch the user's tabs. `open` reuses robber's current tab while it is
+  in that group, else opens a background tab in the focused window and groups it.
+- `--tab active`: attach to the user's currently active tab (e.g. after a manual login) without moving or grouping it.
+- `snap` and later actions use robber's current tab (last opened/attached, `robber_tabId`); closed → `NO_TAB`.
 
 ## Snapshot (compact)
 
@@ -108,9 +110,15 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
 
 ### Element ids and locators
 
-- Ids (`e1`, `e2`, …) are scoped to one snapshot. Extension keeps id → DOM node map.
+- Ids (`e1`, `e2`, …) are scoped to one snapshot, shared by elements and links. The page keeps the id → node map
+  (`__robberRefs` in the extension's isolated world; gone after navigation).
 - Each element also carries a **stable locator**, in priority order: role + accessible name →
-  `data-testid` / `id` → CSS path (fallback). Locators are what a future CLI reuses.
+  `data-testid` / `id` → CSS path (fallback). Locators are what a future CLI reuses. Formats:
+  `role=button[name="Sign in"]` (only when unique in the snapshot), `[data-testid="x"]`, `#id`, `body > div > a`;
+  inside shadow roots / iframes the non-role forms are prefixed with the host/frame path and ` >> `.
+- Never returned: values of password, card (`autocomplete=cc-*`), one-time-code and hidden inputs (`***` or
+  presence only: forms list hidden input names); no cookies or storage.
+- Caps unless `--full`: text 2000 chars, 300 elements, 100 links (`omitted` counts the rest).
 - Stale id after navigation/re-render → error `STALE_REF` with hint "run `robber snap`". No guessing.
 
 ## Laya (`find`)

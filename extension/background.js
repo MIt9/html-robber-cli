@@ -1,20 +1,81 @@
 // robber bridge: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
 // Handshake, pairing and the "run nothing for an unproven service" gate live in protocol.js (unit-tested).
-importScripts('protocol.js');
+importScripts('protocol.js', 'snapshot.js');
 
 const VERSION = chrome.runtime.getManifest().version; // equals package.json "version"; bumped together
 let ws = null, connecting = false, pendingCode = null; // code from the popup, kept in memory only until used
+let fails = 0, retryTimer = null; // fast reconnect while this worker lives; the alarm below is the fallback
 const tools = toolQueue((call) => runTool(call), (sock, r) => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(r)); });
 
 const setBadge = (text) => chrome.action.setBadgeText({ text }).catch(() => {});
 
+// ---- tabs: own "robber" tab group by default; `tab: "active"` attaches to the user's tab without moving it ----
+const GROUP = 'robber';
+const toolError = (code, message) => Object.assign(new Error(message), { code });
+
+async function robberTab() {
+  const { robber_tabId: id } = await chrome.storage.local.get('robber_tabId');
+  const tab = id != null && await chrome.tabs.get(id).catch(() => null);
+  if (!tab) throw toolError('NO_TAB', id == null ? 'robber has no tab yet' : 'the robber tab was closed');
+  return tab;
+}
+
+// Reuse robber's tab while it sits in the robber group (never a tab attached with --tab active); else a new background
+// tab in the focused window, grouped into that window's robber group.
+async function groupTab() {
+  const cur = await robberTab().catch(() => null);
+  const g = cur && cur.groupId !== -1 && await chrome.tabGroups.get(cur.groupId).catch(() => null);
+  if (g?.title === GROUP) return cur;
+  const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
+  const [own] = await chrome.tabGroups.query({ title: GROUP, windowId: tab.windowId });
+  if (own) await chrome.tabs.group({ tabIds: tab.id, groupId: own.id });
+  else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: tab.id }), { title: GROUP, color: 'grey' });
+  return tab;
+}
+
+// Resolves on the first 'complete' after a 'loading' (so a stale 'complete' of the previous page does not count), or after ms.
+// ponytail: fixed cap + settle; a hash-only navigation waits the full cap. `wait --net-idle` is a later ticket.
+function loaded(tabId, ms = 30000) {
+  return new Promise((resolve) => {
+    let loading = false;
+    const end = () => { clearTimeout(t); chrome.tabs.onUpdated.removeListener(on); resolve(); };
+    const on = (id, info) => { if (id !== tabId) return; if (info.status === 'loading') loading = true; else if (info.status === 'complete' && loading) end(); };
+    const t = setTimeout(end, ms);
+    chrome.tabs.onUpdated.addListener(on);
+  });
+}
+
+async function snapTab(tabId, full) {
+  let r;
+  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full }] }); } catch (e) {
+    throw toolError('CANNOT_ACCESS', `cannot read this page: ${e?.message ?? e}`);
+  }
+  if (!r || r.result == null) throw toolError('CANNOT_ACCESS', 'the snapshot script returned nothing (page still loading or blocked)');
+  return r.result;
+}
+
 const TOOLS = {
   ping: async () => ({ version: VERSION, tabs: (await chrome.tabs.query({})).length }),
+  open: async ({ url, tab: mode, full }) => {
+    if (!/^https?:\/\/[^/]/i.test(String(url ?? ''))) throw toolError('BAD_URL', 'only http(s) urls'); // the CLI checks too
+    let tab;
+    if (mode === 'active') {
+      [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tab) throw toolError('NO_TAB', 'no active tab');
+    } else tab = await groupTab();
+    await chrome.storage.local.set({ robber_tabId: tab.id });
+    const wait = loaded(tab.id);
+    await chrome.tabs.update(tab.id, { url });
+    await wait;
+    await new Promise((r) => setTimeout(r, 500)); // let SPAs render
+    return snapTab(tab.id, full);
+  },
+  snap: async ({ full }) => snapTab((await robberTab()).id, full),
 };
 
 async function runTool({ id, tool, args }) {
   if (!Object.hasOwn(TOOLS, tool)) return { id, error: `Unknown tool: ${tool}` };
-  try { return { id, result: await TOOLS[tool](args) }; } catch (e) { return { id, error: String(e?.message ?? e) }; }
+  try { return { id, result: await TOOLS[tool](args) }; } catch (e) { return { id, error: String(e?.message ?? e), ...(e?.code && { code: e.code }) }; }
 }
 
 // Port is read on every attempt, so a changed robber_port applies on the next (re)connect.
@@ -29,6 +90,7 @@ async function connect() {
   const st = { version: VERSION, port, nonce: newNonce(), secret: s.robber_secret ?? null, code: pendingCode, ns: null, trusted: false, authed: false, blocked: false };
   let chain = Promise.resolve(); // one message at a time: handlers await crypto and storage
   sock.onopen = () => {
+    fails = 0;
     chrome.storage.local.set({ robber_connected: true, robber_url: url });
     sock.send(JSON.stringify(helloMsg(st, chrome.runtime.id)));
   };
@@ -53,6 +115,8 @@ async function connect() {
     ws = null;
     chrome.storage.local.set({ robber_connected: false });
     setBadge('');
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, retryDelay(fails++));
   };
 }
 

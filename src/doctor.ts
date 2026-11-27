@@ -42,7 +42,7 @@ export async function doctor() {
     st.running ? "Run `robber extension pair` and paste the code into the robber bridge popup." : "Run `robber service start`, then `robber extension pair`.");
 
   const f = folderState(cfg.dir);
-  add("extension files", f.upToDate, f.installed ? `${f.path}: ${f.version}, bundled ${f.bundledVersion}${f.upToDate ? ", identical" : ", differs"}` : `${f.path} not installed`,
+  add("extension files", f.upToDate, f.installed ? `${f.path}: ${f.version}, bundled ${f.bundledVersion}${f.upToDate ? ", identical" : ", differs"}` : `${f.path} not installed: run \`robber extension install\``,
     "Run `robber extension install`, then Reload robber bridge in chrome://extensions.");
 
   const chrome = CHROME_APPS.find((p) => existsSync(p));

@@ -1,5 +1,7 @@
 import { COMMANDS, groupOf, resolve, type Arg, type Cmd, type Opt } from "./commands";
+import { loadCfg, VERSION } from "./config";
 import { usage } from "./errors";
+import { folderState } from "./ext";
 
 export class Raw { constructor(readonly text: string) {} }
 
@@ -28,8 +30,9 @@ function commandHelp(key: string, json: boolean) {
 // `robber help [words]` or `robber [words] --help`.
 export function help(words: string[], json: boolean): unknown {
   if (!words.length) {
-    if (json) return { usage: "robber <command> [args] [options]", commands: list(visible()) };
-    return new Raw(["Usage: robber <command> [args] [options]", "       robber help <command>  (or <command> --help; add --json for structured help)", "", "Commands:",
+    const setup = folderState(loadCfg().dir).installed ? null : "Extension not installed: run `robber extension install` first.";
+    if (json) return { usage: "robber <command> [args] [options]", version: VERSION, ...(setup && { setup }), commands: list(visible()) };
+    return new Raw([`robber ${VERSION}`, "Usage: robber <command> [args] [options]", "       robber help <command>  (or <command> --help; add --json for structured help)", ...(setup ? ["", setup] : []), "", "Commands:",
       ...table(visible().map((k) => [k, COMMANDS[k]!.description])), "", FORMAT, "Errors: Error:/Hint: on stderr in a terminal, JSON otherwise; non-zero exit code."].join("\n"));
   }
   const r = resolve(words);

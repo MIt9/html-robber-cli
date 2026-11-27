@@ -4,14 +4,14 @@ Status: `planned` → `implemented` (tests pass, fake extension) → `verified` 
 Side effect: `none` / `nav` (navigates, no remote state change) / `confirm` (preview unless `--confirm`
 when rules flag a side effect).
 
-Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapshot instead of diff).
+Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot instead of diff).
 
 ## Recon
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
-| `open <url>` | `--tab active`, `--wait-net-idle` | compact snapshot | nav | v1 | planned |
-| `snap` | `--full` (no truncation) | compact snapshot of current tab | none | v1 | planned |
+| `open <url>` | `--tab active`, `--full` (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https:// | nav | v1 | implemented |
+| `snap` | `--full` (no truncation) | compact snapshot of robber's current tab; `NO_TAB` if closed | none | v1 | implemented |
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | planned |
 | `data [<name>]` | `--max-bytes N` | list of embedded data blocks, or the named block's JSON | none | v1 | planned |
 | `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | planned |
@@ -74,3 +74,4 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 | `PORT_IN_USE` | 8 | port owned by another process (port + PID + hint) |
 | `TIMEOUT`, `CANCELLED`, `UNVERIFIED`, `INTERRUPTED`, `ORPHANED`, `INVALID_STATE`, `EXTENSION_ERROR` | 1 | job outcomes (see `queue show`) |
 | `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |
+| `NO_TAB`, `CANNOT_ACCESS` | 1 | robber's tab closed / never opened; page not readable (chrome://, Web Store, blocked) |

@@ -44,7 +44,7 @@ export async function fakeExt(port: number, o: { version?: string | null; origin
         calls.push(fx.run);
         const { id, tool, args } = fx.run;
         // not awaited: a held tool must not block later messages (like background.js)
-        void (async () => { try { send({ id, result: await tools[tool]!(args) }); } catch (err: any) { send({ id, error: String(err?.message ?? err) }); } })();
+        void (async () => { try { send({ id, result: await tools[tool]!(args) }); } catch (err: any) { send({ id, error: String(err?.message ?? err), ...(err?.code && { code: err.code }) }); } })();
       }
     });
   };
@@ -95,7 +95,7 @@ export async function startSvc(extra: Record<string, string> = {}) {
   let last = "";
   for (let i = 0; i < 3; i++) {
     const dir = tmpDir(), port = await freePort();
-    const env = { ROBBER_HOME: dir, ROBBER_PORT: String(port), ...extra };
+    const env = { ROBBER_HOME: dir, ROBBER_PORT: String(port), ROBBER_EXT_WAIT_MS: "0", ...extra }; // no 10 s wait for an extension that never comes
     const run = (...a: string[]) => cli(a, env);
     const r = await run("service", "start");
     if (r.code === 0) return { dir, port, env, run, stop: async () => { await run("service", "stop"); rmSync(dir, { recursive: true, force: true }); } };

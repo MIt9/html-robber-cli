@@ -47,9 +47,18 @@ const saveSecret = (f: string, s: string) => { const tmp = `${f}.tmp`; rm(tmp); 
 // testWrite (side effect) exists only with ROBBER_TEST_TOOLS=1 for the test suite; no command calls it.
 const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   ping: { kind: "read", timeout: 10_000 },
+  open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
+  snap: { kind: "read", timeout: 20_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
 const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
+// Codes the extension may report (anything else becomes EXTENSION_ERROR), with the hint the caller sees.
+const EXT_CODES: Record<string, string> = {
+  NO_TAB: "Run `robber open <url>` first (or `robber open <url> --tab active` to use the tab you are on).",
+  CANNOT_ACCESS: "robber reads only http(s) pages (not chrome:// or the Web Store); wait for the page to load and run `robber snap` again.",
+};
+// Commands wait this long for the extension to (re)connect and authenticate before NOT_CONNECTED; env only for tests.
+const EXT_WAIT_MS = process.env.ROBBER_EXT_WAIT_MS ? Number(process.env.ROBBER_EXT_WAIT_MS) : 10_000;
 const LATE_CAP_MS = 30_000; // after a TIMEOUT, wait this long for the late answer before the next job
 // ponytail: a local process that holds 16 idle unauthenticated sockets blocks new extension connections (it could also just
 // take the port first); add a handshake deadline for sockets that never send hello if that ever matters.
@@ -146,7 +155,7 @@ export async function startService(cfg: Cfg) {
         if (!p || p.ws !== ws || !authed()) return;
         pending.delete(msg.id);
         if (msg.error === undefined) p.resolve(msg.result);
-        else p.reject(new CliError("EXTENSION_ERROR", String(msg.error)));
+        else p.reject(new CliError(Object.hasOwn(EXT_CODES, msg.code) ? msg.code : "EXTENSION_ERROR", String(msg.error)));
       }
     }
   }
@@ -216,7 +225,7 @@ export async function startService(cfg: Cfg) {
     if (j.code === "TIMEOUT") return new CliError("TIMEOUT", `Job ${j.id}: ${j.error}`, j.state === "unverified" ? "It may have run: check the page before retrying." : "Retry; if it repeats run `robber doctor`.", extra);
     if (j.state === "cancelled") return new CliError("CANCELLED", `Job ${j.id} was cancelled.`, `See \`robber queue show ${j.id}\`.`, extra);
     if (j.state === "unverified") return new CliError("UNVERIFIED", `Job ${j.id}: ${j.error}`, "It may have run: check the page before retrying.", extra);
-    return new CliError(j.code ?? "EXTENSION_ERROR", `Job ${j.id}: ${j.error ?? j.state}`, undefined, extra);
+    return new CliError(j.code ?? "EXTENSION_ERROR", `Job ${j.id}: ${j.error ?? j.state}`, j.code && Object.hasOwn(EXT_CODES, j.code) ? EXT_CODES[j.code] : undefined, extra);
   };
   function notReady() {
     const d = (ext ?? shown)?.data;
@@ -265,6 +274,8 @@ export async function startService(cfg: Cfg) {
       if (!t) throw new CliError("USAGE", `Unknown tool ${p.tool}`);
       const timeoutMs = p.timeoutMs ?? t.timeout;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 600_000) throw new CliError("USAGE", "timeout must be 100..600000 ms");
+      // a paired extension reconnects on its own within seconds (service restart, worker wake-up); never paired = no point waiting
+      for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
       if (!authed()) throw notReady();
       const job = q.enqueue(p.tool, p.args ?? {}, t.kind, timeoutMs, QUEUE_WAIT_MS);
       // caller gone (Ctrl-C, killed): a job that has not started must not run for nobody

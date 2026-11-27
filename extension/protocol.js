@@ -18,6 +18,9 @@ function compatible(a, b) {
   return !!mm(a) && mm(a) === mm(b);
 }
 
+// Reconnect delay after the n-th failed attempt in a row (0-based): fast while the service restarts, then backoff.
+const retryDelay = (n) => [1000, 2000, 5000, 10000, 20000][n] ?? 30000;
+
 // ---- pairing + mutual challenge-response (see SPEC.md "Pairing") ----
 // Transcript `label|port|extNonce|svcNonce`: fresh nonces from both sides stop replay; the port binds the proof to
 // the socket, so a listener on another port cannot relay a real handshake. Labels keep the two directions apart.
@@ -115,4 +118,4 @@ function toolQueue(runTool, send) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { DEFAULT_PORT, parsePort, wsUrl, compatible, normCode, newNonce, helloMsg, onServerMessage, toolQueue };
+if (typeof module !== 'undefined') module.exports = { DEFAULT_PORT, parsePort, wsUrl, retryDelay, compatible, normCode, newNonce, helloMsg, onServerMessage, toolQueue };

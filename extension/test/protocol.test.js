@@ -158,3 +158,7 @@ describe("tool queue (one tool at a time for the whole worker)", () => {
     expect(sent).toEqual([["B", 3]]);
   });
 });
+
+test("fast reconnect: 1s, 2s, 5s, then backoff capped at 30s", () => {
+  expect([0, 1, 2, 3, 4, 5, 9].map(p.retryDelay)).toEqual([1000, 2000, 5000, 10000, 20000, 30000, 30000]);
+});

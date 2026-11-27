@@ -4,7 +4,7 @@
 
 **Blocked by:** 02b
 
-**Status:** ready-for-agent
+**Status:** implemented (commit "feat: open + compact snap (ticket 03)") — awaiting review + live check
 
 - [ ] Snapshot contains: title, url, main text truncated ~2k chars (`--full` lifts truncation), deduped links (text + href), interactive elements, forms (action, method, field ids)
 - [ ] Elements: snapshot-scoped id (`e1`…), role, accessible name, type, value, disabled

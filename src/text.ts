@@ -39,8 +39,10 @@ const VIEWS: Record<string, (v: any) => string> = {
            : `connected, not paired. Run \`robber extension pair\` and paste the code into the robber bridge popup.`)
          : `connected but rejected: version mismatch, extension v${s.extension ?? "?"} vs service v${s.version} (same major.minor required). Run \`robber extension install\`, then \`robber extension reload\`.`}`,
        ...(s.queue ? [`Queue: ${Object.entries(s.queue).map(([k, n]) => `${n} ${k}`).join(", ") || "empty"}`] : []),
+       ...(s.extensionInstalled === false ? ["Extension folder not installed: run `robber extension install`."] : []),
        ...(s.portMismatch ? [`Note: config port is ${s.configuredPort}; restart the service to apply it.`] : [])].join("\n")
-    : s.portInUse ? `Service: not running. ${s.error}\nHint: ${s.hint}` : `Service: not running (port ${s.port}). Start it with \`robber service start\`.`,
+    : (s.portInUse ? `Service: not running. ${s.error}\nHint: ${s.hint}` : `Service: not running (port ${s.port}). Start it with \`robber service start\`.`)
+      + (s.extensionInstalled === false ? "\nExtension folder not installed: run `robber extension install`." : ""),
 };
 VIEWS["service start"] = VIEWS["service status"]!;
 VIEWS.doctor = (d) => [...d.checks.flatMap((c: any) => [`${c.ok ? "ok  " : "FAIL"}  ${c.name}: ${c.detail}`, ...(c.ok ? [] : [`      fix: ${c.fix}`])]),
@@ -53,6 +55,24 @@ VIEWS["extension pair"] = (r) => [`Pairing code: ${r.code}`, `Valid until ${new 
 VIEWS["queue list"] = (r) => r.jobs.length
   ? r.jobs.map((j: any) => `#${String(j.id).padEnd(5)} ${j.state.padEnd(10)} ${j.tool.padEnd(10)} ${j.createdAt}${j.error ? `  ${j.code ? j.code + ": " : ""}${j.error}` : ""}`).join("\n")
   : "(no jobs)";
+
+VIEWS.version = (v) => `robber ${v.version}`;
+const cut = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const LINKS_SHOWN = 20;
+// Snapshot on a terminal: header, counts, short text, then one line per element / form / link (links capped).
+VIEWS.snap = (s) => [
+  s.title || "(no title)", s.url,
+  [plural(s.elements.length, "element"), plural(s.links.length, "link"), plural(s.forms.length, "form"), `text ${s.textLength} chars${s.truncated ? " (truncated, --full for all)" : ""}`].join(" · ")
+    + (s.omitted ? ` · not shown: ${[s.omitted.elements && plural(s.omitted.elements, "element"), s.omitted.links && plural(s.omitted.links, "link")].filter(Boolean).join(", ")} (--full)` : ""),
+  ...(s.text ? ["", cut(s.text, 300)] : []),
+  ...(s.elements.length ? ["", "Elements:", ...s.elements.map((e: any) => `  ${e.id} ${e.role} ${JSON.stringify(e.name)}${e.type ? ` ${e.type}` : ""}${e.checked !== undefined ? (e.checked ? " [x]" : " [ ]") : ""}${e.value ? ` = ${cut(e.value, 40)}` : ""}${e.disabled ? " (disabled)" : ""}`)] : []),
+  ...(s.forms.length ? ["", "Forms:", ...s.forms.map((f: any) => `  ${f.id} ${f.method.toUpperCase()} ${f.action}  fields ${f.fields.join(" ") || "-"}${f.hidden?.length ? `  hidden ${f.hidden.join(" ")}` : ""}`)] : []),
+  ...(s.links.length ? ["", `Links (${s.links.length}):`, ...s.links.slice(0, LINKS_SHOWN).map((l: any) => `  ${l.id} ${JSON.stringify(cut(l.text, 50))} ${cut(l.href, 80)}`),
+    ...(s.links.length > LINKS_SHOWN ? [`  … ${s.links.length - LINKS_SHOWN} more (--json for all)`] : [])] : []),
+  ...(s.unsupported.length ? ["", `Unsupported: ${s.unsupported.map((u: any) => [u.kind, u.size ?? u.src ?? u.locator].filter(Boolean).join(" ")).join("; ")}`] : []),
+].join("\n");
+VIEWS.open = VIEWS.snap;
 
 export const renderText = (key: string, v: unknown) => (VIEWS[key] ? VIEWS[key]!(v) : lines(v).join("\n"));
 

@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { COMMANDS, groupOf, resolve } from "./commands";
+import { VERSION } from "./config";
 import { CliError, usage } from "./errors";
 import { help, Raw } from "./help";
 import { chooseFormat, errorText, globalFlags, renderText, type Format } from "./text";
 
 async function main(argv: string[], json: boolean): Promise<{ key: string; value: unknown }> {
+  if (argv.length === 1 && argv[0] === "--version") return { key: "version", value: { version: VERSION } };
   const bareGroup = argv.length > 0 && !resolve(argv) && groupOf(argv.join(" ")).length > 0;
   if (!argv.length || bareGroup || argv[0] === "help" || argv.includes("--help") || argv.includes("-h")) {
     const words = (argv[0] === "help" ? argv.slice(1) : argv).filter((a) => a !== "--help" && a !== "-h");

@@ -2,7 +2,8 @@ import { rpc } from "./client";
 import { configCommand, loadCfg } from "./config";
 import { live, serviceCommand } from "./ctl";
 import { doctor } from "./doctor";
-import { extensionCommand } from "./ext";
+import { usage } from "./errors";
+import { extensionCommand, folderState } from "./ext";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
 export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
@@ -23,12 +24,44 @@ const KEY_ARG: Arg = { name: "key", description: "Config key (port)" };
 const ID_ARG: Arg = { name: "id", description: "Job id (from `robber queue list`)", required: true };
 const STATES = ["queued", "running", "done", "failed", "cancelled", "unverified"] as const;
 const queue = (p: object) => rpc("queue", p, live(loadCfg())); // the running port, even after `config set port`
+const tool = (name: string, args: object) => rpc("call", { tool: name, args }, live(loadCfg()));
+const withExtFolder = async (s: any) => ({ ...s, extensionInstalled: folderState(loadCfg().dir).installed });
+
+// http(s) only: javascript:, file:, chrome: never reach the browser. Bare `host/path` gets https://.
+export function normUrl(raw: string) {
+  const s = raw.trim(), schemed = s.includes("://") || /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s);
+  let u: URL | null = null;
+  try { u = new URL(schemed ? s : `https://${s}`); } catch { /* invalid */ }
+  if (!u || !/^https?:$/.test(u.protocol) || !u.hostname) usage(`Not an http(s) url: ${raw}`, "Example: robber open https://example.com");
+  return u!.href;
+}
+const FULL: Opt = { type: "boolean", description: "No truncation: whole main text, all elements and links" };
+
+const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, locator}], links:[{id, text, href}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], omitted?}";
 
 export const COMMANDS: Record<string, Cmd> = {
+  open: {
+    description: "Open a page in Chrome (robber's own tab group, or the active tab) and return its compact snapshot",
+    args: [{ name: "url", description: "http(s) url; a bare host/path gets https://", required: true }],
+    options: {
+      tab: { type: "string", description: "`active`: load in the tab you are on (no move, no group) and make it robber's current tab", values: ["active"] },
+      full: FULL,
+    },
+    sideEffect: "nav", output: `${SNAP_OUT}; NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
+    examples: ["robber open https://example.com", "robber open example.com/login --tab active"],
+    run: ({ args, opts }) => tool("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group", full: !!opts.full }),
+  },
+  snap: {
+    description: "Compact snapshot of robber's current tab (last opened or attached); ids e1.. are valid until the next snapshot",
+    options: { full: FULL },
+    sideEffect: "none", output: `${SNAP_OUT}; NO_TAB when the tab was closed or nothing was opened yet`,
+    examples: ["robber snap", "robber snap --full"],
+    run: ({ opts }) => tool("snap", { full: !!opts.full }),
+  },
   "service start": {
     description: "Start the local service in the background (no-op if already running)",
     sideEffect: "local", output: "Service status; alreadyRunning:true when it was running", examples: ["robber service start"],
-    run: () => serviceCommand("start"),
+    run: async () => withExtFolder(await serviceCommand("start")),
   },
   "service stop": {
     description: "Stop the local service",
@@ -38,7 +71,7 @@ export const COMMANDS: Record<string, Cmd> = {
   "service status": {
     description: "Show whether the service runs, its port, version and extension connection",
     sideEffect: "none", output: "{running, port, version, connected, ...}; portInUse:true when a foreign process holds the port", examples: ["robber service status"],
-    run: () => serviceCommand("status"),
+    run: async () => withExtFolder(await serviceCommand("status")),
   },
   "service run": {
     description: "Run the service in the foreground (used by `service start`)",
