@@ -4,9 +4,9 @@
 
 **Blocked by:** 12
 
-**Status:** ready-for-agent
+**Status:** implemented; automated tests pass; live verification not performed
 
-- [ ] Group by method + path template (ids/uuids/numbers → placeholders)
-- [ ] Per endpoint: query/body params, sample response (truncated), whether cookies / CSRF header required, call count
-- [ ] GraphQL grouped by operation name
-- [ ] Readable text view
+- [x] Group by method + path template (ids/uuids/numbers → placeholders)
+- [x] Per endpoint: query/body params, sample response (truncated), whether cookies / CSRF header required, call count
+- [x] GraphQL grouped by operation name
+- [x] Readable text view includes params, statuses, auth requirements, and a redacted response sample

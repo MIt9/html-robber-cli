@@ -45,6 +45,34 @@ test("net show --summary groups records into redacted endpoint facts", async () 
   } finally { await svc.stop(); }
 });
 
+test("net show --summary --text includes grouped parameters, statuses, GraphQL name, and redacted sample", async () => {
+  const svc = await startSvc();
+  const records = [
+    {
+      method: "GET", url: "https://api.example.test/users/17?page=2", status: 200,
+      requestHeaders: { Cookie: "session=private-cookie", "X-CSRF-Token": "private-csrf" },
+      responseBody: '{"access_token":"private-token","items":[1]}',
+    },
+    {
+      method: "POST", url: "https://api.example.test/graphql", status: 201,
+      requestBody: JSON.stringify({ operationName: "Viewer", query: "query Viewer { viewer { id } }", variables: { userId: 17 } }),
+      responseBody: '{"data":{"viewer":{"id":17}}}',
+    },
+  ];
+  try {
+    await pairedExt(svc, { tools: { netShow: () => ({ recordingId: "rec-text", requests: records }) } });
+    const result = await svc.run("net", "show", "--summary", "--text");
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("GET api.example.test/users/{id}");
+    expect(result.out).toContain("Query params: page");
+    expect(result.out).toContain("Needs: cookies session; headers x-csrf-token");
+    expect(result.out).toContain("Statuses: 200");
+    expect(result.out).toContain('Sample response (200): {"access_token":"***","items":[1]}');
+    expect(result.out).toContain("GraphQL: Viewer");
+    for (const secret of ["private-cookie", "private-csrf", "private-token"]) expect(result.out).not.toContain(secret);
+  } finally { await svc.stop(); }
+});
+
 test("truncated captured bodies are absent from normal output, summary, and queue storage", async () => {
   const svc = await startSvc();
   const truncated = {

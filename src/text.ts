@@ -74,7 +74,15 @@ VIEWS["extension pair"] = (r) => [`Pairing code: ${r.code}`, `Valid until ${new 
 VIEWS["net record start"] = (r) => [`Recording: ${r.recordingId}`, `Filter: ${r.filter?.join(",") ?? "all request types"}`, "Debugger attached until `robber net record stop`."].join("\n");
 VIEWS["net record stop"] = (r) => `Stopped ${r.recordingId}: ${r.requests} requests captured.`;
 VIEWS["net show"] = (r) => r.endpoints
-  ? [`Recording: ${r.recordingId}`, ...r.endpoints.map((e: any) => `${e.method} ${e.host}${e.path} · ${e.count} request(s)${e.needs.cookies.length ? ` · cookies ${e.needs.cookies.join(",")}` : ""}${e.needs.headers.length ? ` · headers ${e.needs.headers.join(",")}` : ""}`)].join("\n")
+  ? ["Recording: " + r.recordingId, ...r.endpoints.flatMap((e: any) => [
+      e.method + " " + e.host + e.path + " · " + e.count + " request(s)",
+      ...(e.graphql ? ["  GraphQL: " + e.graphql] : []),
+      "  Query params: " + (e.query.join(", ") || "-"),
+      "  Body params: " + (e.body.join(", ") || "-"),
+      "  Statuses: " + (e.statuses.join(", ") || "-"),
+      "  Needs: " + ([e.needs.cookies.length && "cookies " + e.needs.cookies.join(", "), e.needs.headers.length && "headers " + e.needs.headers.join(", ")].filter(Boolean).join("; ") || "none"),
+      ...(e.sample ? ["  Sample response (" + (e.sample.status ?? "?") + "): " + (e.sample.body.trim() ? cut(e.sample.body.replace(/\s+/g, " "), 200) : "(empty)")] : []),
+    ])].join("\n")
   : [`Recording: ${r.recordingId}`, ...r.requests.map((x: any) => `${x.method} ${x.url} · ${x.status ?? "pending"}`)].join("\n");
 VIEWS["queue list"] = (r) => r.jobs.length
   ? r.jobs.map((j: any) => `#${String(j.id).padEnd(5)} ${j.state.padEnd(10)} ${j.tool.padEnd(10)} ${j.createdAt}${j.error ? `  ${j.code ? j.code + ": " : ""}${j.error}` : ""}`).join("\n")

@@ -35,7 +35,7 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 |---|---|---|---|---|---|
 | `net record start` | `--filter xhr,fetch,doc` | recording id (debugger attached only while recording) | local | v1 | implemented |
 | `net record stop [<id>]` | | recording id, request count; debugger detached | local | v1 | implemented |
-| `net show [<id>]` | `--summary`, `--raw` | redacted requests, or endpoint facts grouped by method + path template; `--raw` is transient and never stored | none | v1 | implemented |
+| `net show [<id>]` | `--summary`, `--raw` | redacted requests, or endpoint facts (params, statuses, GraphQL operation, redacted sample); text view is readable; `--raw` is transient and never stored | none | v1 | implemented |
 
 ## Lifecycle (per skill)
 
