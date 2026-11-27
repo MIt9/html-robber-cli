@@ -2,7 +2,7 @@
 
 **What to build:** `robber net record start|stop` captures the current tab's network traffic; `robber net show` returns it with secrets masked. Debugger is attached only while recording.
 
-**Blocked by:** 02
+**Blocked by:** 02b
 
 **Status:** ready-for-agent
 

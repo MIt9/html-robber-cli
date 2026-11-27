@@ -2,7 +2,7 @@
 
 **What to build:** `robber open <url>` opens the page in the user's Chrome (own `robber` tab group by default, or the active tab with `--tab active`) and returns a compact snapshot; `robber snap` returns the snapshot of the current tab. This is the core recon output every later command builds on.
 
-**Blocked by:** 02
+**Blocked by:** 02b
 
 **Status:** ready-for-agent
 
