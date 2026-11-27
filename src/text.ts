@@ -33,11 +33,17 @@ function lines(v: unknown, indent = ""): string[] {
 const VIEWS: Record<string, (v: any) => string> = {
   "service status": (s) => s.running
     ? [`Service: running on 127.0.0.1:${s.port} (v${s.version}, pid ${s.pid})${s.alreadyRunning ? " - was already running" : ""}`,
-       `Extension: ${s.connected ? `connected (v${s.extension})` : "not connected"}`,
+       `Extension: ${!s.connected ? `not connected (expected id ${s.expectedExtensionId ?? "?"})`
+         : s.compatible ? `connected (v${s.extension}, id ${s.extensionId ?? "?"})`
+         : `connected but rejected: version mismatch, extension v${s.extension ?? "?"} vs service v${s.version} (same major.minor required). Run \`robber extension install\`, then \`robber extension reload\`.`}`,
        ...(s.portMismatch ? [`Note: config port is ${s.configuredPort}; restart the service to apply it.`] : [])].join("\n")
     : s.portInUse ? `Service: not running. ${s.error}\nHint: ${s.hint}` : `Service: not running (port ${s.port}). Start it with \`robber service start\`.`,
 };
 VIEWS["service start"] = VIEWS["service status"]!;
+VIEWS.doctor = (d) => [...d.checks.flatMap((c: any) => [`${c.ok ? "ok  " : "FAIL"}  ${c.name}: ${c.detail}`, ...(c.ok ? [] : [`      fix: ${c.fix}`])]),
+  "", d.ok ? "All checks passed." : "Some checks failed."].join("\n");
+VIEWS["extension install"] = (r) => [`Extension ${r.version} ${r.changed ? "installed" : "unchanged"} at ${r.path}`, `ID: ${r.extensionId}`,
+  ...(r.backup ? [`Previous folder kept at ${r.backup}`] : []), "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");
 
 export const renderText = (key: string, v: unknown) => (VIEWS[key] ? VIEWS[key]!(v) : lines(v).join("\n"));
 

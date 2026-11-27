@@ -1,5 +1,7 @@
 import { configCommand } from "./config";
 import { serviceCommand } from "./ctl";
+import { doctor } from "./doctor";
+import { extensionCommand } from "./ext";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
 export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
@@ -54,6 +56,28 @@ export const COMMANDS: Record<string, Cmd> = {
     description: "Remove a config value so the default (or env) applies",
     args: [{ ...KEY_ARG, required: true }], sideEffect: "local", output: "All config values after the change", examples: ["robber config unset port"],
     run: ({ args }) => configCommand("unset", args),
+  },
+  doctor: {
+    description: "Check versions, port, state dir modes, service, extension connection and files, Chrome; exit 1 on any failure",
+    sideEffect: "none", output: "{ok, checks:[{name, ok, detail, fix}]}", examples: ["robber doctor"],
+    run: () => doctor(),
+  },
+  "extension install": {
+    description: "Copy the bundled extension to <state dir>/extension and print the Load unpacked steps",
+    options: { open: { type: "boolean", description: "Also open chrome://extensions in Google Chrome" } },
+    sideEffect: "local", output: "{path, version, extensionId, changed, backup, clipboard, opened, steps}",
+    examples: ["robber extension install", "robber extension install --open"],
+    run: ({ opts }) => extensionCommand("install", { open: !!opts.open }),
+  },
+  "extension path": {
+    description: "Show where the unpacked extension lives and whether it matches this binary",
+    sideEffect: "none", output: "{path, installed, upToDate}", examples: ["robber extension path"],
+    run: () => extensionCommand("path"),
+  },
+  "extension reload": {
+    description: "Ask the connected extension to reload itself (after `extension install`); works even when its version was rejected",
+    sideEffect: "local", output: "{sent:true}; NOT_CONNECTED (exit 4) when no extension is connected", examples: ["robber extension reload"],
+    run: () => extensionCommand("reload"),
   },
 };
 

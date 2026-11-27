@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { isServicePid, OWN_HEADER, portInUse, PROOF_HEADER, proof, readNum } from "./client";
 import { ensureDir, VERSION, type Cfg } from "./config";
 import { CliError } from "./errors";
+import { compatible, pinnedId } from "./ext";
+import type { ServerWebSocket } from "bun";
 
 const sleepSync = (ms: number) => Bun.sleepSync(ms);
 
@@ -49,18 +51,50 @@ export async function startService(cfg: Cfg) {
   const headers = { [OWN_HEADER]: VERSION, "content-type": "application/json" };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers });
 
+  // /ext accepts exactly chrome-extension://<id pinned by the bundled manifest key>; no key = nothing connects.
+  let pinned: string | null = null;
+  try { pinned = pinnedId(); } catch { /* unreadable bundle: fail closed */ }
+  if (!pinned) console.error("[robber] warning: bundled extension manifest has no key; /ext refuses every connection");
+  let ext: ServerWebSocket<undefined> | null = null, extHello = false, extVersion: string | null = null, extOk = false;
+
+  // ponytail: the Origin header stops web pages, not local processes (they can forge it); same-user local processes are trusted, like the token file.
+  function onExtMessage(ws: ServerWebSocket<undefined>, raw: string) {
+    if (ws !== ext) return;
+    let msg: any;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (msg?.type !== "hello") return; // calls/replies arrive with ticket 03
+    extHello = true;
+    extVersion = typeof msg.version === "string" ? msg.version : null;
+    extOk = compatible(extVersion, VERSION);
+    // Rejected sockets stay open so `extension reload` can still reach an old extension.
+    ws.send(JSON.stringify(extOk ? { type: "hello", version: VERSION } : { type: "reject", reason: "version_mismatch", serverVersion: VERSION }));
+  }
+
   const methods: Record<string, (p: any) => unknown> = {
-    status: () => ({ running: true, version: VERSION, port: cfg.port, pid: process.pid, connected: false }),
+    // extensionId is proven by the Origin check, never the self-declared hello.extensionId.
+    status: () => ({
+      running: true, version: VERSION, port: cfg.port, pid: process.pid,
+      connected: !!ext && extHello, extension: extVersion, extensionId: ext && extHello ? pinned : null, compatible: !!ext && extOk, expectedExtensionId: pinned,
+    }),
+    reloadExtension: () => {
+      if (!ext || !extHello) throw new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber bridge enabled (`robber extension install` shows how) and check the port in its popup matches `robber service status`.");
+      ext.send(JSON.stringify({ type: "reload" }));
+      return { sent: true };
+    },
     stop: () => { setTimeout(() => void stop(), 10); return { stopped: true }; },
   };
 
   let server: ReturnType<typeof Bun.serve>;
   try {
-    server = Bun.serve({
+    server = Bun.serve<undefined, never>({
       hostname: "127.0.0.1",
       port: cfg.port,
-      async fetch(req) {
+      async fetch(req, srv) {
         const url = new URL(req.url);
+        if (url.pathname === "/ext") {
+          if (!pinned || req.headers.get("origin") !== `chrome-extension://${pinned}`) return reply({ ok: false, error: { code: "FORBIDDEN", message: "Origin not allowed" } }, 403);
+          return srv.upgrade(req) ? undefined : reply({ ok: false, error: { code: "USAGE", message: "WebSocket upgrade required" } }, 400);
+        }
         if (url.pathname !== "/rpc") return reply({ ok: false, error: { code: "NOT_FOUND", message: "Unknown path" } }, 404);
         if (req.method === "GET") { // unauthenticated probe; with ?nonce= also proves token knowledge without revealing it
           const nonce = url.searchParams.get("nonce");
@@ -78,6 +112,15 @@ export async function startService(cfg: Cfg) {
           return reply({ ok: false, ...err.toJSON() });
         }
       },
+      websocket: {
+        open(ws) { // newest connection wins (e.g. extension reloaded before the old socket timed out)
+          const old = ext;
+          ext = ws; extHello = false; extVersion = null; extOk = false;
+          old?.close();
+        },
+        message: (ws, data) => onExtMessage(ws, String(data)),
+        close(ws) { if (ext === ws) { ext = null; extHello = false; extVersion = null; extOk = false; } },
+      },
     });
   } catch (e: any) {
     rmIfMine(pidFile);
@@ -85,11 +128,13 @@ export async function startService(cfg: Cfg) {
     throw e;
   }
   writeFileSync(portFile, String(cfg.port), { mode: 0o600 });
+  const ping = setInterval(() => ext?.send('{"type":"ping"}'), 20_000); // keeps the MV3 service worker awake
 
   let stopping = false;
   async function stop() {
     if (stopping) return;
     stopping = true;
+    clearInterval(ping);
     await server.stop(true);
     rm(portFile);
     rmIfMine(pidFile);

@@ -45,8 +45,8 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 | `service run` | foreground service (hidden; used by `start`) | v1 | implemented |
 | `service resume` | clears HALT | v1 | planned |
 | `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |
-| `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | planned |
-| `extension install\|path` | unpacked extension location + load steps | v1 | planned |
+| `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | implemented |
+| `extension install\|path\|reload` | unpacked extension location + load steps; `reload` asks the connected extension to reload | v1 | implemented |
 | `update [--check]` | version info / update | v1 | planned |
 | `queue list\|show\|cancel` | jobs, state, result | v1 | planned |
 

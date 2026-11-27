@@ -1,0 +1,48 @@
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { COMPILED, loadCfg, VERSION } from "./config";
+import { serviceCommand } from "./ctl";
+import { compatible, folderState } from "./ext";
+
+type Check = { name: string; ok: boolean; detail: string; fix: string };
+const CHROME_APPS = ["/Applications/Google Chrome.app", join(process.env.HOME ?? "", "Applications/Google Chrome.app")];
+const mode = (p: string) => { try { return statSync(p).mode & 0o777; } catch { return null; } };
+
+// Exit 1 when any check fails; every failure carries a fix.
+export async function doctor() {
+  const cfg = loadCfg(), checks: Check[] = [];
+  const add = (name: string, ok: boolean, detail: string, fix: string) => checks.push({ name, ok, detail, fix: ok ? "" : fix });
+  const st: any = await serviceCommand("status").catch((e) => ({ running: false, error: String(e?.message ?? e), hint: e?.hint }));
+
+  const svcOk = !st.running || compatible(st.version, VERSION), extOk = !!st.connected && compatible(st.extension, VERSION);
+  add("versions", svcOk && extOk,
+    `cli ${VERSION}${COMPILED ? "" : " (source)"}, service ${st.running ? st.version : "-"}, extension ${st.extension ?? "-"} (same major.minor required, patch may differ)`,
+    !svcOk ? "Restart the service on this binary: `robber service stop && robber service start`."
+      : st.connected ? "Run `robber extension install`, then `robber extension reload` (or Reload in chrome://extensions)." : "Connect the extension first (see `extension connected`).");
+
+  add("port", !st.portInUse && !st.portMismatch,
+    st.portInUse ? st.error : st.portMismatch ? `service runs on ${st.port}, config says ${st.configuredPort}` : `${st.port ?? cfg.port} ${st.running ? "held by robber" : "free"}`,
+    st.portMismatch ? "Restart to apply the configured port: `robber service stop && robber service start`, and set the same port in the extension popup."
+      : "Pick another port: `robber config set port N`, start the service and enter the same port in the extension popup.");
+
+  const dm = mode(cfg.dir), tm = mode(join(cfg.dir, "token"));
+  const bad = [dm === null ? `${cfg.dir} missing` : dm !== 0o700 && `${cfg.dir} is ${dm.toString(8)}, want 700`, tm !== null && tm !== 0o600 && `token is ${tm.toString(8)}, want 600`].filter(Boolean);
+  add("state dir", !bad.length, bad.length ? bad.join("; ") : `${cfg.dir} 700, token ${tm === null ? "not created yet" : "600"}`,
+    dm === null ? "Run `robber service start` (creates it with the right modes)." : `chmod 700 "${cfg.dir}"` + (tm !== null ? ` && chmod 600 "${join(cfg.dir, "token")}"` : ""));
+
+  add("service", !!st.running, st.running ? `running, pid ${st.pid}, port ${st.port}` : st.error ?? "not running", st.hint ?? "Run `robber service start`.");
+
+  add("extension connected", !!st.connected, st.connected ? `id ${st.extensionId ?? "?"}` : `not connected${st.running ? "" : " (service down)"}; expected id ${st.expectedExtensionId ?? "?"}`,
+    "Run `robber extension install` and load it in Chrome; check the port in its popup matches `robber service status`.");
+
+  const f = folderState(cfg.dir);
+  add("extension files", f.upToDate, f.installed ? `${f.path}: ${f.version}, bundled ${f.bundledVersion}${f.upToDate ? ", identical" : ", differs"}` : `${f.path} not installed`,
+    "Run `robber extension install`, then Reload robber bridge in chrome://extensions.");
+
+  const chrome = CHROME_APPS.find((p) => existsSync(p));
+  add("chrome", !!chrome, chrome ?? "Google Chrome.app not in /Applications or ~/Applications", "Install Google Chrome.");
+
+  const ok = checks.every((c) => c.ok);
+  if (!ok) process.exitCode = 1;
+  return { ok, checks };
+}

@@ -1,8 +1,35 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { VERSION } from "../src/config";
+import { pinnedId } from "../src/ext";
+
+export { VERSION };
 
 export const ROOT = join(import.meta.dir, "..");
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export async function until(fn: () => unknown, ms = 3000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if (await fn()) return;
+  throw new Error("until: timed out");
+}
+
+// Fake extension over the real /ext WebSocket. Default origin = the pinned ID of the bundled manifest.
+export async function fakeExt(port: number, o: { version?: string | null; origin?: string } = {}) {
+  const { version = VERSION, origin = `chrome-extension://${pinnedId()}` } = o;
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ext`, { headers: { Origin: origin } } as any);
+  const received: any[] = [];
+  ws.onmessage = (e) => {
+    const m = JSON.parse(String(e.data));
+    received.push(m);
+    if (m.type === "ping") ws.send('{"type":"pong"}');
+  };
+  await new Promise<void>((res, rej) => { ws.onopen = () => res(); ws.onerror = () => rej(new Error("ws refused")); });
+  if (version !== null) {
+    ws.send(JSON.stringify({ type: "hello", version, extensionId: "fake" }));
+    await until(() => received.some((m) => m.type === "hello" || m.type === "reject"));
+  }
+  return { ws, received, close: () => ws.close() };
+}
 
 export async function freePort() {
   const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });

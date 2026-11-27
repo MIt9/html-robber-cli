@@ -9,7 +9,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const isDown = (e: unknown) => e instanceof CliError && e.code === "SERVICE_UNAVAILABLE";
 
 // After `config set port` the running service still listens on its old port (service.port).
-const live = (cfg: Cfg): Cfg => {
+export const live = (cfg: Cfg): Cfg => {
   const pid = readNum(join(cfg.dir, "service.pid")), port = readNum(join(cfg.dir, "service.port"));
   return port && isServicePid(pid) ? { ...cfg, port } : cfg;
 };
