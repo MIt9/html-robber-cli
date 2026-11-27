@@ -1,6 +1,6 @@
 // robber bridge: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
 // Handshake, pairing and the "run nothing for an unproven service" gate live in protocol.js (unit-tested).
-importScripts('protocol.js', 'snapshot.js', 'actions.js');
+importScripts('protocol.js', 'snapshot.js', 'actions.js', 'halt.js');
 
 const VERSION = chrome.runtime.getManifest().version; // equals package.json "version"; bumped together
 let ws = null, connecting = false, pendingCode = null; // code from the popup, kept in memory only until used
@@ -74,7 +74,17 @@ const loadSnap = async (tabId) => {
   return s?.[k] ?? null;
 };
 
+async function checkBlocker(tabId) {
+  try {
+    const [b] = await chrome.scripting.executeScript({ target: { tabId }, func: detectBlocker });
+    if (b?.result?.kind) throw toolError('HALT', `${b.result.kind}: ${b.result.reason}`);
+  } catch (e) {
+    if (e?.code === 'HALT') throw e;
+  }
+}
+
 async function snapTab(tabId, full, preserveIds = false) {
+  await checkBlocker(tabId);
   let r;
   try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full, preserveIds: !!preserveIds }] }); } catch (e) {
     if (!await chrome.tabs.get(tabId).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');

@@ -110,8 +110,13 @@ export const COMMANDS: Record<string, Cmd> = {
   },
   "service status": {
     description: "Show whether the service runs, its port, version and extension connection",
-    sideEffect: "none", output: "{running, port, version, connected, extensionInstalled, extensionInstallHint?, ...}; portInUse:true when a foreign process holds the port", examples: ["robber service status"],
+    sideEffect: "none", output: "{running, port, version, connected, extensionInstalled, extensionInstallHint?, halt, ...}; portInUse:true when a foreign process holds the port", examples: ["robber service status"],
     run: async () => withExtFolder(await serviceCommand("status")),
+  },
+  "service resume": {
+    description: "Clear HALT state after resolving a login wall, captcha or checkpoint and resume the queue",
+    sideEffect: "local", output: "{resumed:true, wasHalted, reason?, queue}", examples: ["robber service resume"],
+    run: () => serviceCommand("resume"),
   },
   "service run": {
     description: "Run the service in the foreground (used by `service start`)",

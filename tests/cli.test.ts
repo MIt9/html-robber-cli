@@ -60,7 +60,7 @@ describe("help", () => {
 
   test("group help: `robber service --help` lists its commands", async () => {
     const j = await cli(["service", "--help", "--json"]);
-    expect(Object.keys(j.json.commands).sort()).toEqual(["service start", "service status", "service stop"]);
+    expect(Object.keys(j.json.commands).sort()).toEqual(["service resume", "service start", "service status", "service stop"]);
   });
 
   test("bare `robber` and bare group show help, exit 0", async () => {

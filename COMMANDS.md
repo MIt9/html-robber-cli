@@ -43,7 +43,7 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 |---|---|---|---|
 | `service start\|stop\|status` | service state, versions | v1 | implemented |
 | `service run` | foreground service (hidden; used by `start`) | v1 | implemented |
-| `service resume` | clears HALT | v1 | planned |
+| `service resume` | clears HALT | v1 | implemented |
 | `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |
 | `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | implemented |
 | `extension install\|path\|reload` | unpacked extension location + load steps; `reload` asks the connected extension to reload | v1 | implemented |

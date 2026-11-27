@@ -59,11 +59,13 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
 };
 const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
 // Codes the extension may report (anything else becomes EXTENSION_ERROR), with the hint the caller sees.
+const HALT_HINT = "Resolve the blocker in Chrome, then run `robber service resume`.";
 const EXT_CODES: Record<string, string> = {
   NO_TAB: "Run `robber open <url>` first (or `robber open <url> --tab active` to use the tab you are on).",
   CANNOT_ACCESS: "robber reads only http(s) pages (not chrome:// or the Web Store); wait for the page to load and run `robber snap` again.",
   STALE_REF: "Run `robber snap` to get fresh element ids.",
   CANNOT_ACT: "Check the element id and state with `robber snap`.",
+  HALT: HALT_HINT,
 };
 // Commands wait this long for the extension to (re)connect and authenticate before NOT_CONNECTED; env only for tests.
 const EXT_WAIT_MS = process.env.ROBBER_EXT_WAIT_MS ? Number(process.env.ROBBER_EXT_WAIT_MS) : 10_000;
@@ -199,12 +201,25 @@ export async function startService(cfg: Cfg) {
     const ws = ext!;
     if (!q.start(job.id)) return sweep(); // past its deadline (checked atomically by start): TIMEOUT, never sent
     const c = call(ws, job);
-    let j: Job, late = false;
+    let j: Job, late = false, haltErr: CliError | null = null;
     try { j = q.finish(job.id, await c.result, job.tool !== "open" && job.tool !== "snap"); } catch (e: any) {
-      late = e instanceof CliError && e.code === "TIMEOUT";
-      j = e instanceof Interrupted ? q.interrupt(job.id, e.message) : q.fail(job.id, e instanceof CliError ? e.code : "EXTENSION_ERROR", String(e?.message ?? e));
+      if (e instanceof CliError && e.code === "HALT") {
+        q.setHalt(e.message, job.id);
+        j = q.haltJob(job.id, e.message);
+        for (const cJob of q.cancelQueuedOnHalt(job.id, `Service halted: ${e.message}`)) notify(cJob);
+        const msg = job.kind === "write" ? `Job ${job.id}: action ran, then hit ${e.message}` : `Job ${job.id}: ${e.message}`;
+        haltErr = new CliError("HALT", msg, HALT_HINT, { jobId: job.id, ...(job.kind === "write" && { unverified: true }) });
+      } else {
+        late = e instanceof CliError && e.code === "TIMEOUT";
+        j = e instanceof Interrupted ? q.interrupt(job.id, e.message) : q.fail(job.id, e instanceof CliError ? e.code : "EXTENSION_ERROR", String(e?.message ?? e));
+      }
     }
-    notify(j);
+    if (haltErr) {
+      const w = waiters.get(job.id);
+      if (w) { waiters.delete(job.id); for (const fn of w) fn(haltErr); }
+    } else {
+      notify(j);
+    }
     sweep();
     if (late) { // the extension may still be running that tool: strictly one browser action at a time
       let t: ReturnType<typeof setTimeout> | undefined;
@@ -217,7 +232,7 @@ export async function startService(cfg: Cfg) {
     if (working || stopping) return;
     working = true;
     try {
-      while (!stopping && authed()) {
+      while (!stopping && authed() && !q.getHalt()) {
         const job = q.next();
         if (!job) break;
         await runJob(job);
@@ -253,7 +268,15 @@ export async function startService(cfg: Cfg) {
         connected: !!d?.hello, extension: d?.version ?? null, extensionId: d?.hello ? pinned : null, compatible: !!d?.ok, expectedExtensionId: pinned,
         paired: !!secret, authenticated: authed(), auth: !d?.hello ? null : d.auth === "ok" ? "ok" : d.auth === "failed" ? "failed" : "not_paired",
         queue: q.counts(),
+        halt: q.getHalt(),
       };
+    },
+    resume: () => {
+      const prev = q.getHalt();
+      q.clearHalt();
+      if (ext) send(ext, { type: "resume" });
+      kick();
+      return { resumed: true, wasHalted: !!prev, ...(prev && { reason: prev.reason }), queue: q.counts() };
     },
     // To the authenticated extension, or else to version-rejected sockets: an old paired extension can still verify
     // our proof (sent with reject) and obeys; that is how `extension install` + `extension reload` upgrades it.
@@ -278,12 +301,16 @@ export async function startService(cfg: Cfg) {
       return { unpaired: true, wasPaired: was };
     },
     call: async (p, signal) => {
+      const halt = q.getHalt();
+      if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });
       const t = Object.hasOwn(TOOLS, p.tool) ? TOOLS[p.tool]! : null;
       if (!t) throw new CliError("USAGE", `Unknown tool ${p.tool}`);
       const timeoutMs = p.timeoutMs ?? t.timeout;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 600_000) throw new CliError("USAGE", "timeout must be 100..600000 ms");
       // a paired extension reconnects on its own within seconds (service restart, worker wake-up); never paired = no point waiting
       for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
+      const haltAfterWait = q.getHalt();
+      if (haltAfterWait) throw new CliError("HALT", `Service is halted: ${haltAfterWait.reason}`, HALT_HINT, { halt: haltAfterWait });
       if (!authed()) throw notReady();
 
       const enqueueAndWait = async (toolName: string, args: Record<string, unknown>, ms: number) => {

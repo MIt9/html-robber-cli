@@ -39,12 +39,14 @@ const VIEWS: Record<string, (v: any) => string> = {
            : `connected, not paired. Run \`robber extension pair\` and paste the code into the robber bridge popup.`)
          : `connected but rejected: version mismatch, extension v${s.extension ?? "?"} vs service v${s.version} (same major.minor required). Run \`robber extension install\`, then \`robber extension reload\`.`}`,
        ...(s.queue ? [`Queue: ${Object.entries(s.queue).map(([k, n]) => `${n} ${k}`).join(", ") || "empty"}`] : []),
+       ...(s.halt ? [`HALTED: ${s.halt.reason} (run \`robber service resume\`)`] : []),
        ...(s.extensionInstalled === false ? ["Extension folder not installed: run `robber extension install`."] : []),
        ...(s.portMismatch ? [`Note: config port is ${s.configuredPort}; restart the service to apply it.`] : [])].join("\n")
     : (s.portInUse ? `Service: not running. ${s.error}\nHint: ${s.hint}` : `Service: not running (port ${s.port}). Start it with \`robber service start\`.`)
       + (s.extensionInstalled === false ? "\nExtension folder not installed: run `robber extension install`." : ""),
 };
 VIEWS["service start"] = VIEWS["service status"]!;
+VIEWS["service resume"] = (r) => r.wasHalted ? `Resumed (cleared HALT: ${r.reason ?? "unknown"}).` : "Service was not halted; queue resumed.";
 VIEWS.doctor = (d) => [...d.checks.flatMap((c: any) => [`${c.ok ? "ok  " : "FAIL"}  ${c.name}: ${c.detail}`, ...(c.ok ? [] : [`      fix: ${c.fix}`])]),
   "", d.ok ? "All checks passed." : "Some checks failed."].join("\n");
 VIEWS["extension install"] = (r) => [`Extension ${r.version} ${r.changed ? "installed" : "unchanged"} at ${r.path}`, `ID: ${r.extensionId}`,

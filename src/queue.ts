@@ -22,7 +22,8 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS jobs (
   timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);`;
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`;
 
 const toJob = (r: any): Job => ({
   id: r.id, tool: r.tool, args: JSON.parse(r.args), kind: r.kind, state: r.state,
@@ -94,6 +95,27 @@ export class Queue {
     for (const j of this.list("running", 1e9)) this.interrupt(j.id, "service restarted while the job was running");
     for (const j of this.list("queued", 1e9)) if (j.kind === "write") this.cancel(j.id, "ORPHANED", "service restarted before the job started; its caller is gone");
   }
+
+  // HALT persistence: read-only job stays queued for after resume; side-effect becomes unverified.
+  haltJob(id: number, reason: string): Job {
+    const j = this.get(id)!;
+    if (j.kind === "write") return this.end(id, "unverified", { code: "HALT", error: reason });
+    return this.row("UPDATE jobs SET state='queued', attempts=MAX(0, attempts-1), error=? WHERE id=? RETURNING *", reason, id)!;
+  }
+  cancelQueuedOnHalt(exceptId: number, reason: string): Job[] {
+    return (this.db.query("SELECT id FROM jobs WHERE state='queued' AND id!=?").all(exceptId) as { id: number }[])
+      .map((r) => this.cancel(r.id, "HALT", reason)!);
+  }
+  getHalt(): { reason: string; at: string; jobId?: number } | null {
+    const r = this.db.query("SELECT value FROM meta WHERE key='halt'").get() as { value: string } | null;
+    if (!r) return null;
+    try { return JSON.parse(r.value); } catch { return { reason: r.value, at: new Date(this.now()).toISOString() }; }
+  }
+  setHalt(reason: string, jobId?: number) {
+    const v = JSON.stringify({ reason, at: new Date(this.now()).toISOString(), ...(jobId !== undefined && { jobId }) });
+    this.db.query("INSERT INTO meta (key, value) VALUES ('halt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(v);
+  }
+  clearHalt() { this.db.query("DELETE FROM meta WHERE key='halt'").run(); }
 }
 
 // JSON view: ISO timestamps.

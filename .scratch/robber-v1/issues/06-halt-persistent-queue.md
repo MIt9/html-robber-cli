@@ -4,10 +4,10 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** verified live 2026-11-27
 
-- [ ] Extension detects login wall / captcha / checkpoint and reports a structured error
-- [ ] Service persists HALT with reason; queue stops taking jobs; every job refused with `HALT`, exit 3, until `service resume`
-- [ ] Job that hit the HALT: read-only → stays queued for after resume; side-effect → `unverified`
-- [ ] `service resume` clears HALT and sends `resume` to the extension
-- [ ] `service status` and `doctor` show HALT reason
+- [x] Extension detects login wall / captcha / checkpoint and reports a structured error
+- [x] Service persists HALT with reason; queue stops taking jobs; every job refused with `HALT`, exit 3, until `service resume`
+- [x] Job that hit the HALT: read-only → stays queued for after resume; side-effect → `unverified`
+- [x] `service resume` clears HALT and sends `resume` to the extension
+- [x] `service status` and `doctor` show HALT reason

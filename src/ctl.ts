@@ -20,8 +20,9 @@ async function running(cfg: Cfg) {
   return s && run.port !== cfg.port ? { ...s, configuredPort: cfg.port, portMismatch: true } : s;
 }
 
-export async function serviceCommand(cmd: "run" | "start" | "stop" | "status"): Promise<unknown> {
+export async function serviceCommand(cmd: "run" | "start" | "stop" | "status" | "resume"): Promise<unknown> {
   const cfg = loadCfg();
+  if (cmd === "resume") return rpc("resume", {}, live(cfg));
   if (cmd === "run") { // foreground; `start` spawns this detached
     const svc = await startService(cfg);
     for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => void svc.stop());
