@@ -10,7 +10,7 @@ import { extensionCommand, folderState } from "./ext";
 import { updateCommand } from "./update";
 import { doctorProject, initProject, kitEntry, loadProfile, packageProject, writeDocs } from "./kit/scaffold";
 import { maskProfileUrl } from "./kit/profile";
-import { capability, capabilitySet, capabilitySummary, markLiveVerified } from "./kit/capabilities";
+import { capability, capabilitySet, capabilitySummary } from "./kit/capabilities";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
 export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
@@ -509,12 +509,14 @@ export const COMMANDS: Record<string, Cmd> = {
         sessionState: session.state ?? "unknown",
         toolNames: (inv.tools || []).map((t: any) => t.name).slice(0, 100),
       };
-      const base = capabilitySet([
-        capability({ id: "session.check", interface: "local_network", status: "experimental" }),
-        capability({ id: "inventory", interface: "extension_page", status: "experimental" }),
-      ]);
       const verifiedAt = new Date().toISOString();
-      const caps = markLiveVerified(base, ["session.check", "inventory"], `live recon at ${verifiedAt}: ${session.state ?? "unknown"}, ${evidence.toolNames.length} tools`);
+      const note = `live recon at ${verifiedAt}: ${session.state ?? "unknown"}, ${evidence.toolNames.length} tools`;
+      const caps = capabilitySet([
+        capability({ id: "session.check", interface: "local_network", status: "experimental",
+          ...(session.state && session.state !== "unknown" && { liveVerified: true, evidence: note }) }),
+        capability({ id: "inventory", interface: "extension_page", status: "experimental",
+          ...(evidence.toolNames.length > 0 && { liveVerified: true, evidence: note }) }),
+      ]);
       const result = {
         live: true, url: masked, host,
         session: session.state ?? "unknown", tools: evidence.toolNames.length,

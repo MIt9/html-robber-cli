@@ -46,6 +46,19 @@ test("profile-driven recon commands route to the extension with redacted profile
   } finally { await svc.stop(); }
 });
 
+test("doctor live does not claim live verification without observations", async () => {
+  const svc = await startSvc();
+  try {
+    await pairedExt(svc, { tools: {
+      open: () => ({ url: "https://example.com/", title: "Example", textLength: 10, elements: [], links: [] }),
+      sessionCheck: () => ({ host: "example.com", session: "***", state: "unknown", reason: "no session" }),
+      inventory: () => ({ tools: [], categories: [] }),
+    } });
+    const r = await svc.run("doctor", "live", "https://example.com");
+    expect(r.json.capabilities.liveVerified).toBe(0);
+  } finally { await svc.stop(); }
+});
+
 test("download hash returns sha256 for a bounded local artifact", async () => {
   const svc = await startSvc();
   const path = join(mkdtempSync(join(tmpdir(), "robber-hash-")), "artifact.txt");
