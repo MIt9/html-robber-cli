@@ -299,6 +299,23 @@ function loaded(tabId, ms = 30000) {
   return { promise, cancel };
 }
 
+// Downloads are kept in worker memory only: metadata, no file contents or local paths leave the browser.
+const downloads = new Map();
+chrome.downloads?.onCreated?.addListener((d) => {
+  if (!d?.id) return;
+  downloads.set(d.id, { id: d.id, url: d.url || '', filename: d.filename || '', state: d.state || 'in_progress', bytesReceived: 0, totalBytes: 0 });
+});
+chrome.downloads?.onChanged?.addListener((d) => {
+  const cur = d?.id != null ? downloads.get(d.id) : null;
+  if (cur) Object.assign(cur, {
+    ...(d.filename && { filename: d.filename }),
+    ...(d.state && { state: d.state }),
+    ...(d.bytesReceived != null && { bytesReceived: d.bytesReceived }),
+    ...(d.totalBytes != null && { totalBytes: d.totalBytes }),
+    ...(d.error && { error: String(d.error).slice(0, 200) }),
+  });
+});
+
 const lastSnap = new Map();
 const saveSnap = (tabId, snap) => {
   lastSnap.set(tabId, snap);
@@ -717,6 +734,15 @@ const TOOLS = {
     return { ...probe, tabId: tab.id };
   },
   inventory: async (args = {}) => kitInject((await robberTab()).id, 'inventory', args),
+  downloadList: async ({ sessionPattern } = {}) => {
+    const items = [...downloads.values()].slice(-50).reverse().map((d) => ({
+      id: d.id, filename: String(d.filename || '').split(/[\\/]/).pop() || '',
+      url: maskWorkerUrl(d.url || '', sessionPattern), state: d.state || 'unknown',
+      bytesReceived: Number(d.bytesReceived) || 0, totalBytes: Number(d.totalBytes) || 0,
+      ...(d.error && { error: String(d.error).slice(0, 200) }),
+    }));
+    return { downloads: items };
+  },
   tableRead: async (args = {}) => kitInject((await robberTab()).id, 'tableRead', args),
   formInspect: async (args = {}) => kitInject((await robberTab()).id, 'formInspect', args),
   verify: async (args = {}) => kitInject((await robberTab()).id, 'verify', args),

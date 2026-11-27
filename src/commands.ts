@@ -1,4 +1,5 @@
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { statSync, writeFileSync } from "node:fs";
 import { basename, resolve as resolvePath } from "node:path";
 import { rpc } from "./client";
 import { configCommand, loadCfg } from "./config";
@@ -433,6 +434,49 @@ export const COMMANDS: Record<string, Cmd> = {
         ...(typeof opts.el === "string" && { el: opts.el }),
         sessionPattern: profileOf(opts).session.pattern,
       });
+    },
+  },
+  capabilities: {
+    description: "Build a capability set from a profile and observed site endpoints (never bypass hosting restrictions)",
+    options: { profile: PROFILE_OPT, host: { type: "string", description: "Host whose cached endpoints count as observations" } },
+    sideEffect: "none", output: "{capabilities, summary, observed}",
+    examples: ["robber capabilities", "robber capabilities --host example.com --profile ./profile.json"],
+    run: async ({ opts }) => {
+      const p = profileOf(opts);
+      let observed: any[] = [];
+      if (typeof opts.host === "string" && opts.host) {
+        try { const site: any = await rpc("siteShow", { host: opts.host }, live(loadCfg())); observed = site.endpoints ?? []; } catch { observed = []; }
+      }
+      const caps = p.tools.map((t) => {
+        const slug = t.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+        const hit = observed.find((e) => String(e.path).toLowerCase().includes(slug.split("_")[0] ?? ""));
+        const evidence = hit ? `observed ${hit.method} ${hit.path} for ${opts.host}` : "";
+        return capability({ id: slug, interface: t.interface, status: t.status ?? "experimental", ...(evidence && { liveVerified: true, evidence }) });
+      });
+      const set = capabilitySet(caps);
+      return { capabilities: set.capabilities, summary: capabilitySummary(set), observed: observed.length };
+    },
+  },
+  "download list": {
+    description: "List browser download metadata from the paired extension (no file contents)",
+    options: { profile: PROFILE_OPT },
+    sideEffect: "none", output: "{downloads:[{id, filename, url, state, bytesReceived, totalBytes, error?}]}",
+    examples: ["robber download list"],
+    run: ({ opts }) => tool("downloadList", { sessionPattern: profileOf(opts).session.pattern }),
+  },
+  "download hash": {
+    description: "Hash a downloaded local file with a size cap before comparing artifacts",
+    args: [{ name: "path", description: "Local file to hash (max 100 MB)", required: true }],
+    sideEffect: "none", output: "{path, bytes, sha256}",
+    examples: ["robber download hash /tmp/report.csv"],
+    run: async ({ args }) => {
+      const path = resolvePath(args[0]!);
+      let size = 0;
+      try { const st = statSync(path); if (!st.isFile()) usage("not a regular file"); size = st.size; }
+      catch { usage("file not found"); }
+      if (size > 100_000_000) usage("file exceeds the 100 MB hash cap");
+      const bytes = Buffer.from(await Bun.file(path).arrayBuffer());
+      return { path, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
     },
   },
   "doctor live": {

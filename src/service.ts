@@ -61,6 +61,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   tableRead: { kind: "read", timeout: 20_000 },
   formInspect: { kind: "read", timeout: 20_000 },
   verify: { kind: "read", timeout: 20_000 },
+  downloadList: { kind: "read", timeout: 20_000 },
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
   snap: { kind: "read", timeout: 20_000 },
   data: { kind: "read", timeout: 20_000 },

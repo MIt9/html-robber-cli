@@ -1,6 +1,6 @@
 # robber
 
-CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.4**.
+CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.5**.
 
 `robber` is a local service plus a paired Chrome extension. It opens pages in its own tab group, returns compact snapshots with per-snapshot ids (`e1..`, `f1`), maps plain-language intents to elements, records network traffic, and keeps a redacted site map per host. Actions that may change remote state return a preview until you pass `--confirm`.
 

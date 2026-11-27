@@ -73,6 +73,9 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `form inspect <id>` | `--profile` | form structure, hidden field names and validation; no values | none | v1 | implemented |
 | `verify` | `--contains`, `--absent-text`, `--url`, `--el`, `--profile` | assertion results against the pinned page | none | v1 | implemented |
 | `doctor live <url>` | `--profile`, `--out` | redacted live recon evidence with capability liveVerified counts | nav (file when `--out`) | v1 | implemented |
+| `capabilities` | `--profile`, `--host` | profile capabilities with observed-endpoint evidence | none | v1 | implemented |
+| `download list` | `--profile` | browser download metadata; urls masked, no file contents | none | v1 | implemented |
+| `download hash <path>` | | sha256 and byte count for a local artifact (max 100 MB) | none | v1 | implemented |
 
 ## Trace (v2)
 
