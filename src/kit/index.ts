@@ -7,6 +7,6 @@ export { validateProfile, matchProfileHost, maskProfileUrl, profileSecretKeys } 
 export { capability, capabilitySet, capabilitySummary, markLiveVerified } from "./capabilities";
 export { defineTool, createRegistry, browserProfile } from "./tools";
 export { CPANEL_PROFILE } from "./profiles";
-export { initProject, kitEntry, loadProfile, writeProject } from "./scaffold";
-export { renderTemplates } from "./templates";
+export { initProject, kitEntry, loadProfile, writeProject, writeDocs, doctorProject, packageProject } from "./scaffold";
+export { renderTemplates, renderDocs } from "./templates";
 export * from "./types";

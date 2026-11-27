@@ -56,6 +56,11 @@ test("kit CLI validates profiles, masks URLs and scaffolds a runnable project", 
     expect(init.json.files).toContain("tests/smoke.test.ts");
     expect(readFileSync(join(project, "profile.json"), "utf8")).toContain("cpsess");
     expect((await cli(["kit", "init", "mypanel", "--dir", project])).code).toBe(2); // refuses non-empty dir
+    expect((await cli(["kit", "doctor", project])).json.ok).toBe(true);
+    expect((await cli(["kit", "docs", project, "--force"])).json.files).toContain("RECOVERY.md");
+    const packed = await cli(["kit", "package", project, "--out", join(dir, "mypanel.tar.gz")]);
+    expect(packed.code).toBe(0);
+    expect(packed.json.bytes).toBeGreaterThan(100);
 
     const run = Bun.spawnSync(["bun", "test"], { cwd: project, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode).toBe(0);

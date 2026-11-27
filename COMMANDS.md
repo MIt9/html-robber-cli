@@ -72,6 +72,13 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `table show <id>` | `--profile` | structured rows, headers, pagination and completeness flags | none | v1 | implemented |
 | `form inspect <id>` | `--profile` | form structure, hidden field names and validation; no values | none | v1 | implemented |
 | `verify` | `--contains`, `--absent-text`, `--url`, `--el`, `--profile` | assertion results against the pinned page | none | v1 | implemented |
+| `doctor live <url>` | `--profile`, `--out` | redacted live recon evidence with capability liveVerified counts | nav (file when `--out`) | v1 | implemented |
+
+## Trace (v2)
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `trace export` | `--host`, `--out` | redacted scenario from queue jobs and cached site map | local (file) | v2 | implemented |
 
 ## Kit (build your own CLI)
 
@@ -80,6 +87,9 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `kit init <name>` | `--dir <path>`, `--profile <path>`, `--force` | scaffolded project: profile, CLI skeleton, extension stub, docs, CI | local | v1 | implemented |
 | `kit profile validate <path>` | | normalized profile; `USAGE` when invalid | none | v1 | implemented |
 | `kit mask <url>` | `--profile <path>` | URL masked with profile session pattern and sensitive keys | none | v1 | implemented |
+| `kit docs <dir>` | `--profile`, `--force` | regenerate docs and CI from project metadata | local | v1 | implemented |
+| `kit doctor <dir>` | | project file/profile/kit-entry checks | none | v1 | implemented |
+| `kit package <dir>` | `--out` | `.tar.gz` archive for HTTPS publishing | local | v1 | implemented |
 
 ## Later
 

@@ -31,6 +31,14 @@ export function renderTemplates(o: TemplateInput): Record<string, string> {
     "README.md": `# ${name}\n\nGenerated with \`robber kit init\`. Domain profile: \`profile.json\`; public kit re-export: \`src/kit.ts\`.\n\n\`\`\`sh\nbun test\nbun src/cli.ts profile\nbun src/cli.ts mask 'https://example.test:2083/cpsess1234567890/'\n\`\`\`\n\nKeep domain data in the profile, use robber CLI for live browser recon, and mark a capability live-verified only with real evidence.\n`,
     "SECURITY.md": `# Security\n\n- Never print session ids, cookies, passwords, tokens or personal data.\n- All outbound URLs pass through \`maskProfileUrl\`; store only redacted metadata.\n- \`sideEffects.neverAutoRetry\` is enforced: an uncertain write is never retried automatically.\n- Read-only probes must not bypass hosting restrictions (403 stays 403).\n`,
     "COMMANDS.md": `# Commands\n\n| Command | Result |\n|---|---|\n| \`profile\` | validated profile JSON |\n| \`mask <url>\` | URL with session/secret values masked |\n| \`capabilities\` | capability set with liveVerified count |\n`,
+    "RECOVERY.md": `# Recovery\n\n- An uncertain write is never retried automatically. Inspect the external state first.\n- Record the observed state, then resolve the queued job with an explicit confirm action.\n- Keep backups and snapshots outside any publicly served directory.\n- Never place secrets, session ids or private keys in issues, logs or snapshots.\n`,
+    "scripts/release.ts": `#!/usr/bin/env bun\n// Package a domain CLI. Publish only from an HTTPS feed; never upload from this script.\nimport { readFileSync, mkdirSync } from "node:fs";\nimport { join } from "node:path";\nconst pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));\nconst base = process.argv[2];\nif (!base?.startsWith("https://")) throw new Error("Publisher base URL must be HTTPS");\nmkdirSync(join(process.cwd(), "dist"), { recursive: true, mode: 0o700 });\nconsole.log(\`Publish \${pkg.name} \${pkg.version} at \${base}; verify SHA-256 on the feed.\`);\n`,
     ".github/workflows/ci.yml": `name: ci\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: oven-sh/setup-bun@v2\n      - run: bun install --frozen-lockfile\n      - run: bun test\n`,
   };
+}
+
+/** Regenerate the documentation bundle from the same metadata used by `kit init`. */
+export function renderDocs(o: TemplateInput): Record<string, string> {
+  const all = renderTemplates(o);
+  return Object.fromEntries(Object.entries(all).filter(([path]) => ["README.md", "SECURITY.md", "RECOVERY.md", "COMMANDS.md", ".github/workflows/ci.yml"].includes(path)));
 }

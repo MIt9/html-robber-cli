@@ -10,6 +10,7 @@ import { planFormFill } from "./form";
 import { groupEndpoints } from "./endpoints";
 import { redactJson, redactRecord } from "./redact";
 import { clearSite, enrichSiteEndpoints, enrichSiteSnapshot, siteView } from "./site";
+import { exportTrace } from "./trace";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
 import { classify, type Action, type Target } from "./rules";
@@ -367,6 +368,7 @@ export async function startService(cfg: Cfg) {
     },
     siteShow: (p) => siteView(cfg.dir, p.host),
     siteClear: (p) => clearSite(cfg.dir, p.host),
+    traceExport: (p) => exportTrace(cfg.dir, q.list(undefined, 500), typeof p.host === "string" && p.host ? p.host : undefined),
     call: async (p, signal) => {
       const halt = q.getHalt();
       if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });

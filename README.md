@@ -1,6 +1,6 @@
 # robber
 
-CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.3**.
+CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.4**.
 
 `robber` is a local service plus a paired Chrome extension. It opens pages in its own tab group, returns compact snapshots with per-snapshot ids (`e1..`, `f1`), maps plain-language intents to elements, records network traffic, and keeps a redacted site map per host. Actions that may change remote state return a preview until you pass `--confirm`.
 
@@ -42,6 +42,20 @@ robber queue list --state failed
 robber site clear example.com
 robber update --check             # requires ROBBER_UPDATE_MANIFEST_URL
 ```
+
+## Build your own CLI (`robber kit`)
+
+`robber kit` exposes the public core (redaction, RPC client, config, profile validation, capability model, tool registry) and scaffolds a domain-specific CLI:
+
+```sh
+robber kit init mypanel --dir ../mypanel --profile ./profile.json
+robber kit doctor ../mypanel
+robber kit docs ../mypanel --force
+robber kit package ../mypanel --out ./mypanel.tar.gz
+robber kit mask 'https://host:2083/cpsess123/x?post_login=42'
+```
+
+A profile declares hosts, session pattern, sensitive keys, tool allowlist, selectors and side-effect rules — domain data stays in JSON, not in the bridge. Use `session tabs/select/check`, `inventory`, `table show`, `form inspect`, `verify`, `doctor live` and `trace export` for live recon; mark a capability live-verified only with recorded evidence. See `robber help kit --json` and [COMMANDS.md](COMMANDS.md).
 
 Details: [INSTALL.md](INSTALL.md) (install/update) and [COMMANDS.md](COMMANDS.md) (full command table, error codes).
 

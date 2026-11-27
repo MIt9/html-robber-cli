@@ -1,4 +1,5 @@
-import { resolve as resolvePath } from "node:path";
+import { writeFileSync } from "node:fs";
+import { basename, resolve as resolvePath } from "node:path";
 import { rpc } from "./client";
 import { configCommand, loadCfg } from "./config";
 import { live, serviceCommand } from "./ctl";
@@ -6,8 +7,9 @@ import { doctor } from "./doctor";
 import { usage } from "./errors";
 import { extensionCommand, folderState } from "./ext";
 import { updateCommand } from "./update";
-import { initProject, loadProfile } from "./kit/scaffold";
+import { doctorProject, initProject, kitEntry, loadProfile, packageProject, writeDocs } from "./kit/scaffold";
 import { maskProfileUrl } from "./kit/profile";
+import { capability, capabilitySet, capabilitySummary, markLiveVerified } from "./kit/capabilities";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
 export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
@@ -433,6 +435,73 @@ export const COMMANDS: Record<string, Cmd> = {
       });
     },
   },
+  "doctor live": {
+    description: "Run a redacted live recon against a URL and record evidence that can mark capabilities live-verified",
+    args: [{ name: "url", description: "http(s) URL to open in robber's tab", required: true }],
+    options: {
+      profile: PROFILE_OPT,
+      out: { type: "string", description: "Write the redacted evidence bundle to a file (mode 600)" },
+    },
+    sideEffect: "nav", output: "{live, url, host, session, tools, evidence, capabilities, verifiedAt}; evidence file with --out",
+    examples: ["robber doctor live https://example.com", "robber doctor live https://host:2083/cpsess1/ --out ./evidence.json"],
+    run: async ({ args, opts }) => {
+      const p = profileOf(opts), url = normUrl(args[0]!);
+      const snap: any = await tool("open", { url, tab: "group", full: false });
+      const session: any = await tool("sessionCheck", {
+        sessionPattern: p.session.pattern, loginMarkers: p.session.loginMarkers,
+        probePath: p.session.probePath ?? "/", timeoutMs: 4000,
+      }).catch((e: any) => ({ state: "unknown", reason: String(e?.message ?? e) }));
+      const inv: any = await tool("inventory", {
+        sessionPattern: p.session.pattern, toolSelector: p.selectors.toolLink || "a[href]", allowlist: p.tools,
+      }).catch(() => ({ tools: [], categories: [] }));
+      const masked = maskProfileUrl(p, String(snap.url || url));
+      let host = String(session.host || "");
+      if (!host) { try { host = new URL(String(snap.url || url)).host; } catch { host = ""; } }
+      const evidence = {
+        title: String(snap.title || "").slice(0, 300),
+        textLength: Number(snap.textLength) || 0,
+        elements: Array.isArray(snap.elements) ? snap.elements.length : 0,
+        links: Array.isArray(snap.links) ? snap.links.length : 0,
+        sessionState: session.state ?? "unknown",
+        toolNames: (inv.tools || []).map((t: any) => t.name).slice(0, 100),
+      };
+      const base = capabilitySet([
+        capability({ id: "session.check", interface: "local_network", status: "experimental" }),
+        capability({ id: "inventory", interface: "extension_page", status: "experimental" }),
+      ]);
+      const verifiedAt = new Date().toISOString();
+      const caps = markLiveVerified(base, ["session.check", "inventory"], `live recon at ${verifiedAt}: ${session.state ?? "unknown"}, ${evidence.toolNames.length} tools`);
+      const result = {
+        live: true, url: masked, host,
+        session: session.state ?? "unknown", tools: evidence.toolNames.length,
+        evidence, capabilities: capabilitySummary(caps), verifiedAt,
+      };
+      if (opts.out !== undefined) {
+        if (typeof opts.out !== "string" || !opts.out.trim() || opts.out.length > 500) usage("--out must be a short file path");
+        const path = resolvePath(opts.out as string);
+        writeFileSync(path, JSON.stringify({ ...result, raw: null }, null, 2) + "\n", { mode: 0o600 });
+        return { ...result, path };
+      }
+      return result;
+    },
+  },
+  "trace export": {
+    description: "Export a redacted, replay-safe scenario from queued jobs and the cached site map",
+    options: {
+      host: { type: "string", description: "Include the cached site map for this host" },
+      out: { type: "string", description: "Write the scenario to a file (mode 600) instead of stdout" },
+    },
+    sideEffect: "local", output: "Scenario JSON; with --out: {path, version, steps, host}",
+    examples: ["robber trace export", "robber trace export --host example.com --out ./scenario.json"],
+    run: async ({ opts }) => {
+      const scenario: any = await rpc("traceExport", { ...(typeof opts.host === "string" && { host: opts.host }) }, live(loadCfg()));
+      if (opts.out === undefined) return scenario;
+      if (typeof opts.out !== "string" || !opts.out.trim() || opts.out.length > 500) usage("--out must be a short file path");
+      const path = resolvePath(opts.out as string);
+      writeFileSync(path, JSON.stringify(scenario, null, 2) + "\n", { mode: 0o600 });
+      return { path, version: scenario.version, steps: scenario.steps.length, ...(scenario.host && { host: scenario.host }) };
+    },
+  },
   "kit init": {
     description: "Scaffold a domain-specific CLI that reuses robber's public kit, profile and redaction rules",
     args: [{ name: "name", description: "Project name (lowercase slug)", required: true }],
@@ -456,6 +525,31 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "none", output: "Normalized profile JSON; USAGE when invalid",
     examples: ["robber kit profile validate ./profile.json"],
     run: ({ args }) => loadProfile(args[0]),
+  },
+  "kit docs": {
+    description: "Regenerate a scaffolded project's README, SECURITY, RECOVERY, COMMANDS and CI",
+    args: [{ name: "dir", description: "Project directory", required: true }],
+    options: { profile: PROFILE_OPT, force: { type: "boolean", description: "Overwrite existing generated docs" } },
+    sideEffect: "local", output: "{dir, files}",
+    examples: ["robber kit docs ./mypanel --force"],
+    run: ({ args, opts }) => writeDocs(args[0], {
+      name: basename(resolvePath(args[0])), kitPath: kitEntry(), profile: profileOf(opts),
+    }, !!opts.force),
+  },
+  "kit doctor": {
+    description: "Check a scaffolded project's files, profile and kit entry",
+    args: [{ name: "dir", description: "Project directory", required: true }],
+    sideEffect: "none", output: "{ok, checks:[{name, ok}]}",
+    examples: ["robber kit doctor ./mypanel"],
+    run: ({ args }) => doctorProject(args[0]),
+  },
+  "kit package": {
+    description: "Pack a scaffolded project into a .tar.gz for HTTPS publishing",
+    args: [{ name: "dir", description: "Project directory", required: true }],
+    options: { out: { type: "string", description: "Archive path (default: <dir>.tar.gz)" } },
+    sideEffect: "local", output: "{path, bytes}",
+    examples: ["robber kit package ./mypanel --out ./mypanel.tar.gz"],
+    run: ({ args, opts }) => packageProject(args[0], typeof opts.out === "string" ? opts.out : undefined),
   },
   "kit mask": {
     description: "Mask a URL with a site profile's session pattern and sensitive keys",

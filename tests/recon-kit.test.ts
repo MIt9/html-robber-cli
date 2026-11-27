@@ -34,3 +34,21 @@ test("profile-driven recon commands route to the extension with redacted profile
     expect(JSON.stringify(argOf("sessionCheck"))).not.toContain("44532102096195");
   } finally { await svc.stop(); }
 });
+
+test("doctor live records redacted evidence and live-verified capability counts", async () => {
+  const svc = await startSvc();
+  try {
+    await pairedExt(svc, { tools: {
+      open: () => ({ url: "https://host.test:2083/cpsess777/frontend/index.html", title: "cPanel - Tools", textLength: 900, elements: [], links: [] }),
+      sessionCheck: () => ({ host: "host.test:2083", session: "***", state: "active", status: 200, reason: "probe ok" }),
+      inventory: () => ({ host: "host.test:2083", tools: [{ name: "ftp accounts", category: "FTP Accounts", interface: "extension_page", available: true }], categories: ["FTP Accounts"], omitted: 0 }),
+    } });
+    const r = await svc.run("doctor", "live", "https://host.test:2083/cpsess777/frontend/index.html");
+    expect(r.code).toBe(0);
+    expect(r.json).toMatchObject({ live: true, session: "active", tools: 1 });
+    expect(r.json.url).toContain("{session}");
+    expect(r.json.url).not.toContain("cpsess777");
+    expect(JSON.stringify(r.json)).not.toContain("cpsess777");
+    expect(r.json.capabilities.liveVerified).toBe(2);
+  } finally { await svc.stop(); }
+});
