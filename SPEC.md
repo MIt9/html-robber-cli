@@ -125,7 +125,7 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
   `ROBBER_CLI_FORMAT=json|text` → TTY. Both flags → usage error.
 - Errors: `Error:` + `Hint:` on TTY; JSON object on stderr otherwise. Same exit codes.
 - Exit codes: 0 ok (incl. preview), 1 error, 2 usage, 3 HALT, 4 extension not connected,
-  5 `STALE_REF`, 8 port conflict.
+  5 `STALE_REF`, 6 service unavailable / token rejected, 8 port conflict.
 - One command table feeds `--help`, `--help --json`, validation and parity test against `COMMANDS.md`.
 
 ## Roadmap

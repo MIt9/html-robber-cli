@@ -1,0 +1,13 @@
+{
+  "name": "robber",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "robber": "./src/cli.ts" },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build --compile src/cli.ts --outfile bin/robber"
+  },
+  "devDependencies": { "@types/bun": "^1.3.0", "typescript": "^5.9.0" }
+}

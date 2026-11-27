@@ -41,8 +41,10 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 
 | Command | Result | Phase | Status |
 |---|---|---|---|
-| `service start\|stop\|status\|resume` | service state, versions, HALT reason | v1 | planned |
-| `config get\|set\|unset <key>` | `port`, `laya.threshold`, `laya.router` | v1 | planned |
+| `service start\|stop\|status` | service state, versions | v1 | implemented |
+| `service run` | foreground service (hidden; used by `start`) | v1 | implemented |
+| `service resume` | clears HALT | v1 | planned |
+| `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |
 | `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | planned |
 | `extension install\|path` | unpacked extension location + load steps | v1 | planned |
 | `update [--check]` | version info / update | v1 | planned |
@@ -66,5 +68,6 @@ Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapsh
 | `HALT` | 3 | login wall / captcha / checkpoint; `service resume` required |
 | `NOT_CONNECTED` | 4 | extension not connected |
 | `STALE_REF` | 5 | element id from an old snapshot; run `snap` |
+| `SERVICE_UNAVAILABLE`, `UNAUTHORIZED` | 6 | service not running / token rejected |
 | `PORT_IN_USE` | 8 | port owned by another process (port + PID + hint) |
 | `TIMEOUT`, `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |
