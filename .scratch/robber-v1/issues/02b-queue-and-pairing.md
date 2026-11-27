@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** implemented — awaiting live Chrome check
+**Status:** implemented (fe2bd87) — awaiting live Chrome check
 
 ### Queue (pattern: linkedin-cli queue)
 - [x] SQLite (`bun:sqlite`) in the state dir; job: id, command, args, state (`queued|running|done|failed|cancelled|unverified`), result, error, created/started/finished timestamps
