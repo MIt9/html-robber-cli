@@ -6,6 +6,8 @@ when rules flag a side effect).
 
 Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot instead of diff).
 
+Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel `cpsess...` sessions are masked; `net show --raw` is transient and never stored.
+
 ## Recon
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
@@ -15,7 +17,7 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | implemented |
 | `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | verified |
 | `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | implemented |
-| `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators | none | v1 | implemented |
+| `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators (redacted metadata) | none | v1 | implemented |
 | `site clear <host>` | | removes cache file | none (local) | v1 | implemented |
 
 ## Actions
@@ -35,7 +37,7 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 |---|---|---|---|---|---|
 | `net record start` | `--filter xhr,fetch,doc` | recording id (debugger attached only while recording) | local | v1 | implemented |
 | `net record stop [<id>]` | | recording id, request count; debugger detached | local | v1 | implemented |
-| `net show [<id>]` | `--summary`, `--raw` | redacted requests, or endpoint facts (params, statuses, GraphQL operation, redacted sample); text view is readable; `--raw` is transient and never stored | none | v1 | implemented |
+| `net show [<id>]` | `--summary`, `--raw` | redacted requests, or endpoint facts (params, statuses, GraphQL operation, redacted sample); session ids/user ids masked; text view is readable; `--raw` is transient and never stored | none | v1 | implemented |
 
 ## Site cache
 
@@ -57,7 +59,6 @@ Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot 
 | `extension install\|path\|reload` | unpacked extension location + load steps; `reload` asks the connected extension to reload | v1 | implemented |
 | `extension pair\|unpair` | one-time pairing code (10 min, single use) to paste into the popup / revoke the secret | v1 | implemented |
 | `extension ping` | `{version, tabs}` through the queue (`--timeout ms`) | v1 | implemented |
-| `update [--check]` | version info / update | v1 | planned |
 | `queue list\|show\|cancel` | jobs (`--state`), one job, cancel a queued job | v1 | implemented |
 
 ## Later

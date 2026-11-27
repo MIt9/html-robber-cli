@@ -102,7 +102,7 @@ export const COMMANDS: Record<string, Cmd> = {
     description: "Show captured network requests or a grouped endpoint summary",
     args: [{ name: "id", description: "Recording id (defaults to the latest recording)" }],
     options: { summary: { type: "boolean", description: "Group requests by endpoint" }, raw: { type: "boolean", description: "Show unredacted values for this command only; raw values are never stored on disk" } },
-    sideEffect: "none", output: "{recordingId, requests:[...]}; or grouped endpoints with --summary",
+    sideEffect: "none", output: "{recordingId, requests:[...]}; or grouped endpoints with --summary; values redacted unless --raw (transient, never stored)",
     examples: ["robber net show", "robber net show rec-1 --summary", "robber net show --raw"],
     run: ({ args, opts }) => {
       if (opts.raw && opts.summary) usage("--raw cannot be combined with --summary");
@@ -112,7 +112,7 @@ export const COMMANDS: Record<string, Cmd> = {
   "site show": {
     description: "Show the cached reconnaissance map for a host",
     args: [{ name: "host", description: "Hostname from a page previously visited with robber", required: true }],
-    sideEffect: "none", output: "{host, updatedAt, pages, endpoints}",
+    sideEffect: "none", output: "{host, updatedAt, pages, endpoints}; redacted metadata only (no page values, secrets or session ids)",
     examples: ["robber site show example.com", "robber site show https://shop.example.com"],
     run: ({ args }) => rpc("siteShow", { host: args[0] }, live(loadCfg())),
   },
