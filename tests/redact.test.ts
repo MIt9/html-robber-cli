@@ -34,7 +34,7 @@ test("URL and bodies", () => {
   expect(redactBody('{"password":"abc"}', "application/json")).toBe('{"password":"***"}');
   expect(redactBody("password=abc&name=joe", "application/x-www-form-urlencoded")).toBe("password=***&name=joe");
   expect(redactBody("Bearer abc", "text/plain")).toBe("Bearer ***");
-  expect(redactBody('{broken Bearer abc', "application/json")).toBe('{broken Bearer ***');
+  expect(redactBody('{broken Bearer abc', "application/json")).toBe(MASK);
   expect(redactBody("")).toBe("");
 });
 test("record raw and immutable", () => {
@@ -54,4 +54,43 @@ test("proxy authorization and cookie attributes", () => {
   const result = redactHeaders({ "Proxy-Authorization": "secret", "Set-Cookie": "sid=secret; Expires=Wed, 21 Oct 2030 07:28:00 GMT; Path=/" });
   expect(result.headers["Proxy-Authorization"]).toBe(MASK);
   expect(result.headers["Set-Cookie"]).not.toContain("secret");
+});
+test("malformed or truncated JSON bodies fail closed and multipart fields are masked", () => {
+  const truncated = '{"profile":"' + "x".repeat(5000) + '","password":"plain-secret';
+  expect(redactBody(truncated, "application/json")).toBe(MASK);
+  expect(redactBody('name="password"\r\n\r\nplain-secret', "multipart/form-data; boundary=abc")).toBe(MASK);
+});
+test("truncated request and response bodies are omitted from redacted records", () => {
+  const result = redactRecord({
+    method: "POST", url: "https://x.test", requestBody: '{"password":"secret',
+    requestBodyTruncated: true, responseBody: '{"access_token":"secret',
+    responseBodyTruncated: true,
+  } as any).record as any;
+  expect(result.requestBody).toBeUndefined();
+  expect(result.responseBody).toBeUndefined();
+  expect(result.requestBodyTruncated).toBe(true);
+  expect(result.responseBodyTruncated).toBe(true);
+});
+test("Set-Cookie values on separate lines are each redacted", () => {
+  const result = redactHeaders({ "Set-Cookie": "a=secretA; Path=/\nb=secretB; Path=/" });
+  expect(result.headers["Set-Cookie"]).not.toContain("secretA");
+  expect(result.headers["Set-Cookie"]).not.toContain("secretB");
+  expect(result.needs.cookies).toEqual(["a", "b"]);
+});
+test("API key headers and OAuth or signed URL query values are redacted", () => {
+  const protectedHeaders = ["api-key", "x-api-key", "x-goog-api-key", "ocp-apim-subscription-key", "x-functions-key"];
+  const headers = Object.fromEntries(protectedHeaders.map((name) => [name, "plain-api-secret"]));
+  const redacted = redactHeaders(headers);
+  for (const name of protectedHeaders) expect(redacted.headers[name]).toBe(MASK);
+  for (const key of ["code", "signature", "sig", "code_verifier"]) {
+    expect(redactUrl(`https://auth.test/callback?${key}=private-value`)).toContain(`${key}=***`);
+  }
+});
+test("HTML and text bodies fail closed when they may contain CSRF tokens", () => {
+  expect(redactBody('<meta name="csrf-token" content="private-csrf">', "text/html")).toBe(MASK);
+  expect(redactBody("Rails CSRF token: private-csrf", "text/plain")).toBe(MASK);
+});
+test("oversized headers are replaced whole instead of exposing a partial token", () => {
+  const result = redactHeaders({ "X-Custom": `eyJ${"a".repeat(700)}` });
+  expect(result.headers["X-Custom"]).toBe(MASK);
 });

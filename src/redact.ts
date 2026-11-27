@@ -1,8 +1,8 @@
-export type HttpRecord = { method: string; url: string; requestHeaders?: Record<string, string>; requestBody?: string; status?: number; responseHeaders?: Record<string, string>; responseBody?: string };
+export type HttpRecord = { method: string; url: string; requestHeaders?: Record<string, string>; requestBody?: string; requestBodyTruncated?: boolean; status?: number; responseHeaders?: Record<string, string>; responseBody?: string; responseBodyTruncated?: boolean };
 export type Needs = { cookies: string[]; headers: string[] };
 export const MASK = "***";
 
-const keys = new Set("password passwd pwd pass secret token accesstoken refreshtoken idtoken apikey key csrf xsrf authenticitytoken session sessionid sid auth authorization card cardnumber ccnumber cc pan cvv cvc cvv2 ssn otp pin cookie".split(" "));
+const keys = new Set("password passwd pwd pass secret token accesstoken refreshtoken idtoken apikey key csrf xsrf authenticitytoken session sessionid sid auth authorization card cardnumber ccnumber cc pan cvv cvc cvv2 ssn otp pin cookie code signature sig codeverifier".split(" "));
 const secretKey = (key: string) => {
   const normalized = key.toLowerCase().replaceAll("_", "").replaceAll("-", "").replaceAll(".", "");
   return keys.has(normalized) ||
@@ -18,14 +18,23 @@ export function redactHeaders(h: Record<string, string>): { headers: Record<stri
   const cookies: string[] = [], needed: string[] = [];
   for (const [name, value] of Object.entries(h)) {
     const lower = name.toLowerCase();
+    const sensitive = secretKey(lower) || /authorization|token|csrf|xsrf|secret|session|auth/.test(lower) || /(?:^|-)(?:api-?)?key$/.test(lower);
+    if (value.length > 512) {
+      headers[name] = MASK;
+      if (sensitive) needed.push(lower);
+      continue;
+    }
     if (lower === "cookie" || lower === "set-cookie") {
-      headers[name] = value.split(";").map((part, index) => {
+      const redactCookieLine = (line: string, setCookie: boolean) => line.split(";").map((part, index) => {
         const match = part.match(/^(\s*)([^=\s]+)=(.*)$/);
-        if (!match || (lower === "set-cookie" && index > 0)) return part;
+        if (!match || (setCookie && index > 0)) return part;
         cookies.push(match[2]!);
         return `${match[1]}${match[2]}=${MASK}`;
       }).join(";");
-    } else if (/authorization|token|csrf|xsrf|secret|session|auth/.test(lower) || lower === "x-api-key") {
+      headers[name] = lower === "set-cookie"
+        ? value.split(/\r?\n/).map((line) => redactCookieLine(line, true)).join("\n")
+        : redactCookieLine(value, false);
+    } else if (sensitive) {
       headers[name] = MASK;
       needed.push(lower);
     } else headers[name] = maskString(value);
@@ -73,8 +82,11 @@ export function redactBody(body: string, contentType?: string): string {
   const type = contentType?.toLowerCase() ?? "";
   const form = type.includes("x-www-form-urlencoded");
   const json = type.includes("json");
+  if (type.includes("html")) return MASK;
+  if (/(?:csrf|xsrf|authenticity[ _-]?token)/i.test(body)) return MASK;
+  if (type.includes("multipart/form-data")) return MASK;
   if (!form) {
-    try { return JSON.stringify(redactJson(JSON.parse(body))); } catch { /* try other formats */ }
+    try { return JSON.stringify(redactJson(JSON.parse(body))); } catch { if (json) return MASK; }
   }
   if (form || (!json && /^[^\s=&]+=[^&]*(?:&[^\s=&]+=[^&]*)*$/.test(body))) return redactForm(body);
   return maskString(body);
@@ -86,5 +98,10 @@ export function redactRecord(r: HttpRecord, opts?: { raw?: boolean }): { record:
   if (opts?.raw) return { record: r, needs: request.needs };
   const response = redactHeaders(r.responseHeaders ?? {});
   const contentType = (headers?: Record<string, string>) => Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === "content-type")?.[1];
-  return { record: { ...r, url: redactUrl(r.url), ...(r.requestHeaders && { requestHeaders: request.headers }), ...(r.responseHeaders && { responseHeaders: response.headers }), ...(r.requestBody !== undefined && { requestBody: redactBody(r.requestBody, contentType(r.requestHeaders)) }), ...(r.responseBody !== undefined && { responseBody: redactBody(r.responseBody, contentType(r.responseHeaders)) }) }, needs: request.needs };
+  const record: HttpRecord = { ...r, url: redactUrl(r.url), ...(r.requestHeaders && { requestHeaders: request.headers }), ...(r.responseHeaders && { responseHeaders: response.headers }) };
+  if (r.requestBodyTruncated) delete record.requestBody;
+  else if (r.requestBody !== undefined) record.requestBody = redactBody(r.requestBody, contentType(r.requestHeaders));
+  if (r.responseBodyTruncated) delete record.responseBody;
+  else if (r.responseBody !== undefined) record.responseBody = redactBody(r.responseBody, contentType(r.responseHeaders));
+  return { record, needs: request.needs };
 }

@@ -31,6 +31,191 @@ chrome.webRequest.onCompleted.addListener(requestFinished, { urls: ['<all_urls>'
 chrome.webRequest.onErrorOccurred.addListener(requestFinished, { urls: ['<all_urls>'] });
 chrome.tabs.onRemoved.addListener((tabId) => network.delete(tabId));
 
+// Network recordings stay in worker memory only; netShow never persists request or response bodies.
+const recordings = new Map();
+const activeRecordings = new Map();
+let recordingSeq = 0;
+const MAX_RECORDINGS = 10, MAX_RECORDS = 200, MAX_BODY_CHARS = 4_096, MAX_RECORDING_MS = 5 * 60_000;
+const RECORDING_ALARM_PREFIX = 'robber-net-recording-';
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (!alarm?.name?.startsWith(RECORDING_ALARM_PREFIX)) return;
+  const id = alarm.name.slice(RECORDING_ALARM_PREFIX.length);
+  const rec = recordings.get(id);
+  if (rec) { void closeRecording(rec); return; }
+  const storageKey = `robber_net_recording_${id}`;
+  void chrome.storage.session.get(storageKey).then(async (values) => {
+    const tabId = values?.[storageKey];
+    if (tabId != null) await chrome.debugger.detach({ tabId }).catch(() => {});
+    await chrome.storage.session.remove(storageKey).catch(() => {});
+    await chrome.alarms?.clear?.(alarm.name);
+  }).catch(() => {});
+});
+const capBody = (value) => typeof value === 'string'
+  ? { value: value.slice(0, MAX_BODY_CHARS), ...(value.length > MAX_BODY_CHARS && { truncated: true }) }
+  : {};
+const capHeaderValue = (k, v) => {
+  const value = String(k).toLowerCase() === 'set-cookie' && Array.isArray(v) ? v.join('\n') : String(v);
+  return value.length > 512 ? '[TRUNCATED]' : value;
+};
+const capHeaders = (headers) => Object.fromEntries(Object.entries(headers || {}).slice(0, 50).map(([k, v]) => [
+  String(k).slice(0, 100),
+  capHeaderValue(k, v),
+]));
+const mergeHeaders = (a, b) => capHeaders({ ...(a || {}), ...(b || {}) });
+function matchingRecording(tabId, resourceType) {
+  const rec = activeRecordings.get(tabId);
+  if (!rec || rec.stopping) return null;
+  const type = String(resourceType || '').toLowerCase();
+  const category = type === 'document' ? 'doc' : type === 'xhr' ? 'xhr' : type === 'fetch' ? 'fetch' : type;
+  return !rec.filter || rec.filter.includes(category) ? rec : null;
+}
+function queueExtra(rec, map, requestId, headers) {
+  const queue = map.get(requestId) || [];
+  if (rec.extraCount < MAX_RECORDS && queue.length < MAX_RECORDS) {
+    queue.push(capHeaders(headers));
+    rec.extraCount++;
+  }
+  if (queue.length) map.set(requestId, queue);
+}
+function takeExtra(rec, map, requestId) {
+  const queue = map.get(requestId);
+  if (!queue?.length) return undefined;
+  const headers = queue.shift();
+  rec.extraCount--;
+  if (!queue.length) map.delete(requestId);
+  return headers;
+}
+function clearExtra(rec, map, requestId) {
+  const queue = map.get(requestId);
+  if (queue) rec.extraCount -= queue.length;
+  map.delete(requestId);
+}
+function holdLateResponseExtra(rec, requestId, request) {
+  const queue = rec.responseExtraPending.get(requestId) || [];
+  if (queue.length < MAX_RECORDS) queue.push(request);
+  if (queue.length) rec.responseExtraPending.set(requestId, queue);
+}
+async function finishCaptured(rec, requestId, responseBody) {
+  const request = rec.pending.get(requestId);
+  if (!request || rec.stopped) return;
+  rec.pending.delete(requestId);
+  if (request.responseExtraHeaders && Object.keys(request.responseExtraHeaders).length) {
+    request.responseHeaders = mergeHeaders(request.responseHeaders, request.responseExtraHeaders);
+  }
+  delete request.responseExtraHeaders;
+  delete request.responseExtraSeen;
+  if (responseBody !== undefined) {
+    const body = capBody(responseBody);
+    Object.assign(request, { responseBody: body.value, ...(body.truncated && { responseBodyTruncated: true }) });
+  }
+  if (rec.requests.length < MAX_RECORDS) rec.requests.push(request);
+}
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const rec = activeRecordings.get(source.tabId);
+  if (!rec) return;
+  if (method === 'Network.requestWillBeSent') {
+    const redirected = rec.pending.get(params.requestId);
+    if (redirected && params.redirectResponse) {
+      redirected.status = Number(params.redirectResponse.status) || undefined;
+      redirected.responseHeaders = mergeHeaders(params.redirectResponse.headers, redirected.responseExtraHeaders);
+      if (params.redirectHasExtraInfo && !redirected.responseExtraSeen) holdLateResponseExtra(rec, params.requestId, redirected);
+      void finishCaptured(rec, params.requestId);
+    }
+    if (!matchingRecording(source.tabId, params?.type) || rec.requests.length + rec.pending.size >= MAX_RECORDS) {
+      if (rec.ignored.size < MAX_RECORDS * 2) rec.ignored.add(params.requestId);
+      clearExtra(rec, rec.requestExtra, params.requestId);
+      clearExtra(rec, rec.responseExtra, params.requestId);
+      return;
+    }
+    const r = params.request || {};
+    const earlyResponseExtra = takeExtra(rec, rec.responseExtra, params.requestId);
+    const request = {
+      method: String(r.method || 'GET').slice(0, 20), url: String(r.url || '').slice(0, 4096),
+      requestHeaders: mergeHeaders(r.headers, takeExtra(rec, rec.requestExtra, params.requestId)),
+      responseExtraHeaders: earlyResponseExtra || {},
+      responseExtraSeen: !!earlyResponseExtra,
+    };
+    if (typeof r.postData === 'string') {
+      const body = capBody(r.postData);
+      request.requestBody = body.value;
+      if (body.truncated) request.requestBodyTruncated = true;
+    }
+    rec.pending.set(params.requestId, request);
+  } else if (method === 'Network.requestWillBeSentExtraInfo') {
+    if (rec.ignored.has(params.requestId)) return;
+    queueExtra(rec, rec.requestExtra, params.requestId, params.headers);
+  } else if (method === 'Network.responseReceived') {
+    if (rec.ignored.has(params.requestId)) return;
+    const request = rec.pending.get(params.requestId);
+    if (request) {
+      request.requestHeaders = mergeHeaders(request.requestHeaders, takeExtra(rec, rec.requestExtra, params.requestId));
+      request.status = Number(params.response?.status) || undefined;
+      request.responseHeaders = mergeHeaders(params.response?.headers, request.responseExtraHeaders);
+      delete request.responseExtraHeaders;
+      if (params.response?.hasExtraInfo && !request.responseExtraSeen) holdLateResponseExtra(rec, params.requestId, request);
+      delete request.responseExtraSeen;
+    }
+  } else if (method === 'Network.responseReceivedExtraInfo') {
+    if (rec.ignored.has(params.requestId)) return;
+    const lateQueue = rec.responseExtraPending.get(params.requestId);
+    if (lateQueue?.length) {
+      const request = lateQueue.shift();
+      request.responseHeaders = mergeHeaders(request.responseHeaders, params.headers);
+      if (!lateQueue.length) rec.responseExtraPending.delete(params.requestId);
+    } else {
+      const request = rec.pending.get(params.requestId);
+      if (request) {
+        if (request.status == null) request.responseExtraHeaders = mergeHeaders(request.responseExtraHeaders, params.headers);
+        else request.responseHeaders = mergeHeaders(request.responseHeaders, params.headers);
+        request.responseExtraSeen = true;
+      } else queueExtra(rec, rec.responseExtra, params.requestId, params.headers);
+    }
+  } else if (method === 'Network.loadingFinished') {
+    if (rec.ignored.delete(params.requestId)) return;
+    const request = rec.pending.get(params.requestId);
+    if (!request) return;
+    request.requestHeaders = mergeHeaders(request.requestHeaders, takeExtra(rec, rec.requestExtra, params.requestId));
+    const task = chrome.debugger.sendCommand({ tabId: source.tabId }, 'Network.getResponseBody', { requestId: params.requestId })
+      .then((body) => finishCaptured(rec, params.requestId, body?.base64Encoded ? undefined : body?.body))
+      .catch(() => finishCaptured(rec, params.requestId));
+    rec.pendingTasks.add(task);
+    task.finally(() => rec.pendingTasks.delete(task));
+  } else if (method === 'Network.loadingFailed') {
+    if (rec.ignored.delete(params.requestId)) return;
+    finishCaptured(rec, params.requestId);
+  }
+});
+chrome.debugger.onDetach.addListener((source) => {
+  const rec = activeRecordings.get(source.tabId);
+  if (rec) void closeRecording(rec, false);
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const rec = activeRecordings.get(tabId);
+  if (rec) void closeRecording(rec, false);
+});
+async function closeRecording(rec, detach = true) {
+  if (rec.stopping) return;
+  rec.stopping = true;
+  activeRecordings.delete(rec.tabId);
+  clearTimeout(rec.expiryTimer);
+  if (rec.alarmName) await Promise.resolve(chrome.alarms?.clear?.(rec.alarmName)).catch(() => {});
+  if (rec.storageKey) await chrome.storage.session.remove(rec.storageKey).catch(() => {});
+  let timeout;
+  await Promise.race([
+    Promise.allSettled([...rec.pendingTasks]),
+    new Promise((resolve) => { timeout = setTimeout(resolve, 2_000); }),
+  ]);
+  clearTimeout(timeout);
+  if (detach) await chrome.debugger.detach({ tabId: rec.tabId }).catch(() => {});
+  for (const requestId of [...rec.pending.keys()]) await finishCaptured(rec, requestId);
+  rec.requestExtra.clear();
+  rec.responseExtra.clear();
+  rec.extraCount = 0;
+  rec.responseExtraPending.clear();
+  rec.ignored.clear();
+  rec.stopped = true;
+}
+
 // ---- tabs: own "robber" tab group by default; `tab: "active"` attaches to the user's tab without moving it ----
 const GROUP = 'robber';
 const toolError = (code, message) => Object.assign(new Error(message), { code });
@@ -323,6 +508,54 @@ const TOOLS = {
     }
     return { name, bytes: r.result.bytes, data };
   },
+  netRecordStart: async ({ filter }) => {
+    const tab = await robberTab();
+    if (activeRecordings.has(tab.id)) throw toolError('CANNOT_ACT', 'network recording is already active for this tab');
+    const allowed = ['xhr', 'fetch', 'doc'];
+    if (filter !== undefined && (!Array.isArray(filter) || !filter.length || filter.some((x) => !allowed.includes(x)) || new Set(filter).size !== filter.length)) {
+      throw toolError('BAD_ARGS', 'filter must contain xhr, fetch, and/or doc');
+    }
+    const rec = { id: `rec-${Date.now().toString(36)}-${(++recordingSeq).toString(36)}`, tabId: tab.id, filter: filter || null, requests: [], pending: new Map(), pendingTasks: new Set(), requestExtra: new Map(), responseExtra: new Map(), responseExtraPending: new Map(), extraCount: 0, ignored: new Set(), stopping: false, stopped: false };
+    let attached = false;
+    try {
+      await chrome.debugger.attach({ tabId: tab.id }, '1.3');
+      attached = true;
+      activeRecordings.set(tab.id, rec);
+      await chrome.debugger.sendCommand({ tabId: tab.id }, 'Network.enable', { maxTotalBufferSize: 4_000_000, maxResourceBufferSize: 65_536 });
+    } catch (e) {
+      activeRecordings.delete(tab.id);
+      if (attached) await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
+      throw toolError('CANNOT_ACT', `cannot start network recording: ${e?.message ?? e}`);
+    }
+    recordings.set(rec.id, rec);
+    rec.alarmName = RECORDING_ALARM_PREFIX + rec.id;
+    rec.storageKey = `robber_net_recording_${rec.id}`;
+    rec.expiryTimer = setTimeout(() => void closeRecording(rec), MAX_RECORDING_MS);
+    try {
+      await chrome.storage.session.set({ [rec.storageKey]: tab.id });
+      await chrome.alarms?.create?.(rec.alarmName, { when: Date.now() + MAX_RECORDING_MS });
+    } catch (e) {
+      await closeRecording(rec);
+      throw toolError('CANNOT_ACT', `cannot schedule network recording cleanup: ${e?.message ?? e}`);
+    }
+    while (recordings.size > MAX_RECORDINGS) {
+      const oldest = recordings.keys().next().value;
+      if (oldest === rec.id) break;
+      if (recordings.get(oldest)?.stopped) recordings.delete(oldest); else break;
+    }
+    return { recordingId: rec.id, ...(filter && { filter }) };
+  },
+  netRecordStop: async ({ id } = {}) => {
+    const rec = id ? recordings.get(id) : [...activeRecordings.values()].at(-1);
+    if (!rec || rec.stopped || rec.stopping) throw toolError('NOT_FOUND', id ? `network recording ${id} is not active` : 'no network recording is active');
+    await closeRecording(rec);
+    return { recordingId: rec.id, requests: rec.requests.length };
+  },
+  netShow: async ({ id }) => {
+    let rec = id ? recordings.get(id) : [...recordings.values()].at(-1);
+    if (!rec) throw toolError('NOT_FOUND', id ? `no network recording named ${id}` : 'no network recording is available');
+    return { recordingId: rec.id, requests: [...rec.requests, ...rec.pending.values()] };
+  },
   inspect: async (args) => {
     const tab = await robberTab();
     let r;
@@ -343,6 +576,7 @@ const TOOLS = {
   upload: async (args) => {
     if (!args.debugger) return runAction('upload', args);
     const tab = await robberTab();
+    if (activeRecordings.has(tab.id)) throw toolError('CANNOT_ACT', 'cannot use upload debugger while network recording is active');
     const before = await loadSnap(tab.id);
     const marker = crypto.randomUUID();
     const [markRes] = await chrome.scripting.executeScript({
@@ -351,10 +585,12 @@ const TOOLS = {
       args: [{ action: 'markUpload', id: args.id, marker, fileCount: args.paths?.length ?? 0, ...(args.expectedGen != null && { expectedGen: args.expectedGen }) }],
     });
     if (markRes?.result?.error) throw toolError(markRes.result.code || 'CANNOT_ACT', markRes.result.error);
+    let attached = false;
     try {
       try { await chrome.debugger.attach({ tabId: tab.id }, '1.3'); } catch (e) {
         throw toolError('CANNOT_ACT', `cannot attach debugger: ${e?.message ?? e}`);
       }
+      attached = true;
       await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.enable');
       const { root } = await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.getDocument', { depth: -1, pierce: true });
       const { nodeId } = await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.querySelector', {
@@ -364,7 +600,7 @@ const TOOLS = {
       if (!nodeId) throw toolError('STALE_REF', `Element ${args.id} could not be resolved for upload.`);
       await chrome.debugger.sendCommand({ tabId: tab.id }, 'DOM.setFileInputFiles', { nodeId, files: args.paths });
     } finally {
-      await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
+      if (attached) await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: actPage,

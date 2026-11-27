@@ -71,6 +71,11 @@ VIEWS["extension install"] = (r) => [`Extension ${r.version} ${r.changed ? "inst
 
 VIEWS["extension pair"] = (r) => [`Pairing code: ${r.code}`, `Valid until ${new Date(r.expiresAt).toLocaleTimeString()} (10 min), single use.${r.paired ? " Pairing again replaces the current secret." : ""}`,
   "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");
+VIEWS["net record start"] = (r) => [`Recording: ${r.recordingId}`, `Filter: ${r.filter?.join(",") ?? "all request types"}`, "Debugger attached until `robber net record stop`."].join("\n");
+VIEWS["net record stop"] = (r) => `Stopped ${r.recordingId}: ${r.requests} requests captured.`;
+VIEWS["net show"] = (r) => r.endpoints
+  ? [`Recording: ${r.recordingId}`, ...r.endpoints.map((e: any) => `${e.method} ${e.host}${e.path} · ${e.count} request(s)${e.needs.cookies.length ? ` · cookies ${e.needs.cookies.join(",")}` : ""}${e.needs.headers.length ? ` · headers ${e.needs.headers.join(",")}` : ""}`)].join("\n")
+  : [`Recording: ${r.recordingId}`, ...r.requests.map((x: any) => `${x.method} ${x.url} · ${x.status ?? "pending"}`)].join("\n");
 VIEWS["queue list"] = (r) => r.jobs.length
   ? r.jobs.map((j: any) => `#${String(j.id).padEnd(5)} ${j.state.padEnd(10)} ${j.tool.padEnd(10)} ${j.createdAt}${j.error ? `  ${j.code ? j.code + ": " : ""}${j.error}` : ""}`).join("\n")
   : "(no jobs)";

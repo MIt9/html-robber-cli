@@ -7,7 +7,8 @@ import { CliError } from "./errors";
 import { compatible, pinnedId } from "./ext";
 import { findElements } from "./find";
 import { planFormFill } from "./form";
-import { redactJson } from "./redact";
+import { groupEndpoints } from "./endpoints";
+import { redactJson, redactRecord } from "./redact";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
 import { classify, type Action, type Target } from "./rules";
@@ -62,6 +63,9 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   upload: { kind: "write", timeout: 60_000 },
   submit: { kind: "write", timeout: 60_000 },
   wait: { kind: "read", timeout: 15_000 },
+  netRecordStart: { kind: "write", timeout: 20_000 },
+  netRecordStop: { kind: "write", timeout: 20_000 },
+  netShow: { kind: "read", timeout: 20_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
 const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
@@ -213,7 +217,25 @@ export async function startService(cfg: Cfg) {
     let j: Job, late = false, haltErr: CliError | null = null;
     try {
       const result = await c.result;
-      const safeResult: any = job.tool === "data" ? redactJson(result) : result;
+      let responseResult: any = result;
+      let safeResult: any = job.tool === "data" ? redactJson(result) : result;
+      if (job.tool === "netShow" && result && typeof result === "object") {
+        const records = Array.isArray((result as any).requests) ? (result as any).requests : [];
+        const redactedRecords = records.map((record: any) => {
+          const redacted = redactRecord(record);
+          return { ...redacted.record, needs: redacted.needs };
+        });
+        if (job.args.summary) {
+          responseResult = { recordingId: (result as any).recordingId, endpoints: groupEndpoints(redactedRecords) };
+          safeResult = responseResult;
+        } else if (job.args.raw) {
+          responseResult = { recordingId: (result as any).recordingId, requests: records };
+          safeResult = { recordingId: (result as any).recordingId, requests: redactedRecords };
+        } else {
+          responseResult = { recordingId: (result as any).recordingId, requests: redactedRecords };
+          safeResult = responseResult;
+        }
+      }
       if (job.tool === "data" && job.args.name && safeResult && typeof safeResult === "object" && "data" in safeResult) {
         const json = JSON.stringify(safeResult.data);
         const maxBytes = Number(job.args.maxBytes) || 65_536;
@@ -229,7 +251,8 @@ export async function startService(cfg: Cfg) {
           safeResult.truncated = true;
         } else safeResult.truncated = false;
       }
-      j = q.finish(job.id, safeResult, job.tool !== "open" && job.tool !== "snap" && job.tool !== "data");
+      j = q.finish(job.id, job.tool === "netShow" ? responseResult : safeResult,
+        job.tool !== "open" && job.tool !== "snap" && job.tool !== "data" && job.tool !== "netShow");
     } catch (e: any) {
       if (e instanceof CliError && e.code === "HALT") {
         q.setHalt(e.message, job.id);

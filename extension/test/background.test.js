@@ -5,6 +5,7 @@ import { runInNewContext as runVm } from 'node:vm';
 function runInNewContext(source, context) {
   const event = () => ({ listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} });
   context.chrome.webRequest ??= { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  context.chrome.debugger ??= { onEvent: event(), onDetach: event(), attach: async () => {}, detach: async () => {}, sendCommand: async () => ({}) };
   context.chrome.tabs ??= {};
   context.chrome.tabs.onRemoved ??= event();
   return runVm(source, context);
@@ -12,17 +13,25 @@ function runInNewContext(source, context) {
 
 function setup(overrides = {}, state = {}) {
   const updates = [], removed = [];
+  const alarmListeners = [], scheduledAlarms = new Map();
+  const alarms = overrides.alarms ?? {
+    onAlarm: { addListener(fn) { alarmListeners.push(fn); }, removeListener() {} },
+    create(name, info) { scheduledAlarms.set(name, info); },
+    async clear(name) { return scheduledAlarms.delete(name); },
+  };
   const tab = { id: 7, groupId: -1, windowId: 1 };
   const chrome = {
     runtime: { getManifest: () => ({ version: '1.0' }) }, action: { setBadgeText: async () => {} },
+    alarms,
     storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} }, session: { get: async (key) => ({ [key]: state[key] }), set: async (v) => Object.assign(state, v), remove: async (key) => { delete state[key]; } } },
+    debugger: overrides.debugger ?? { onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} }, attach: async () => {}, detach: async () => {}, sendCommand: async () => ({}) },
     tabs: { query: async () => [tab], get: async () => tab, create: async () => tab, update: async (...a) => updates.push(a), remove: async (id) => removed.push(id), group: async () => 3, onUpdated: { addListener() {}, removeListener() {} }, ...overrides },
     tabGroups: { get: async () => null, query: async () => [], update: async () => {} },
     scripting: overrides.scripting ?? { executeScript: async () => [{ result: { title: 'existing' } }] },
   };
   const source = readFileSync(new URL('../background.js', import.meta.url), 'utf8').split("chrome.alarms.create(")[0];
-  const api = runInNewContext(source + '\n({ tools: TOOLS, groupTab })', { chrome, importScripts() {}, toolQueue: () => ({}), snapshotPage() {}, readPageGlobals() {}, detectBlocker() {}, checkWaitPage() {}, setTimeout, clearTimeout, URL, TextEncoder });
-  return { ...api, state, updates, removed, chrome };
+  const api = runInNewContext(source + '\n({ tools: TOOLS, groupTab })', { chrome, importScripts() {}, toolQueue: () => ({}), snapshotPage() {}, readPageGlobals() {}, detectBlocker() {}, checkWaitPage() {}, actPage() {}, afterActPage() {}, setTimeout, clearTimeout, URL, TextEncoder, crypto: { randomUUID: () => 'test-uuid' } });
+  return { ...api, state, updates, removed, chrome, alarms, alarmListeners, scheduledAlarms };
 }
 
 test('active tab is attached without navigation', async () => {
@@ -30,6 +39,270 @@ test('active tab is attached without navigation', async () => {
   expect(await x.tools.open({ url: 'https://different.test/', tab: 'active' })).toEqual({ title: 'existing', embedded: [] });
   expect(x.updates).toEqual([]);
   expect(x.state.robber_tabId).toBe(7);
+});
+
+test('network recording attaches only for the recording lifetime and filters captured requests', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener(fn) { this.listeners = this.listeners.filter((x) => x !== fn); } };
+  const calls = [];
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} },
+    attach: async (...args) => calls.push(['attach', ...args]),
+    detach: async (...args) => calls.push(['detach', ...args]),
+    sendCommand: async (target, method, params) => { calls.push(['command', method]); return method === 'Network.getResponseBody' ? { body: '{"ok":true}', base64Encoded: false } : {}; },
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({ filter: ['xhr'] });
+  expect(started.recordingId).toMatch(/^rec-/);
+  expect(calls).toContainEqual(['command', 'Network.enable']);
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  emit('Network.requestWillBeSent', { requestId: 'ignored', type: 'Document', request: { method: 'GET', url: 'https://example.test/page' } });
+  emit('Network.requestWillBeSent', { requestId: 'r1', type: 'XHR', request: { method: 'POST', url: 'https://example.test/api', headers: { Authorization: 'Bearer secret' }, postData: 'x=1' } });
+  emit('Network.responseReceived', { requestId: 'r1', response: { status: 200, headers: { 'Content-Type': 'application/json' } } });
+  emit('Network.loadingFinished', { requestId: 'r1' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const stopped = await x.tools.netRecordStop({});
+  expect(stopped).toMatchObject({ recordingId: started.recordingId, requests: 1 });
+  expect(calls).toContainEqual(['detach', { tabId: 7 }]);
+  expect((await x.tools.netShow({ id: started.recordingId })).requests).toMatchObject([{ method: 'POST', status: 200, responseBody: '{"ok":true}' }]);
+});
+
+test('failed debugger attach does not leave a recording active', async () => {
+  let attachCount = 0;
+  const calls = [];
+  const x = setup({ debugger: {
+    onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+    attach: async () => { if (++attachCount === 1) throw new Error('busy'); },
+    detach: async (...args) => calls.push(args), sendCommand: async () => ({}),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await expect(x.tools.netRecordStart({})).rejects.toMatchObject({ code: 'CANNOT_ACT' });
+  expect(await x.tools.netRecordStart({})).toHaveProperty('recordingId');
+  expect(calls).toEqual([]);
+});
+
+test('stop waits for response capture, follows the active recording after tab switch, and merges CDP extra info', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} };
+  let resolveBody, detached = false;
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} },
+    attach: async () => {}, detach: async () => { detached = true; },
+    sendCommand: async (_target, method) => method === 'Network.getResponseBody'
+      ? new Promise((resolve) => { resolveBody = resolve; }) : {},
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({});
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  emit('Network.requestWillBeSentExtraInfo', { requestId: 'r1', headers: { Cookie: 'session=secret' } });
+  emit('Network.requestWillBeSent', { requestId: 'r1', type: 'XHR', request: { method: 'GET', url: 'https://example.test/api', headers: {} } });
+  emit('Network.responseReceived', { requestId: 'r1', response: { status: 200, headers: {} } });
+  emit('Network.responseReceivedExtraInfo', { requestId: 'r1', headers: { 'Set-Cookie': 'a=secretA; Path=/\nb=secretB; Path=/' } });
+  emit('Network.loadingFinished', { requestId: 'r1' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  x.state.robber_tabId = 99;
+  const stoppedPromise = x.tools.netRecordStop({});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(detached).toBe(false);
+  resolveBody({ body: 'ok', base64Encoded: false });
+  expect(await stoppedPromise).toMatchObject({ recordingId: started.recordingId, requests: 1 });
+  expect(detached).toBe(true);
+  const captured = (await x.tools.netShow({ id: started.recordingId })).requests[0];
+  expect(captured.requestHeaders.Cookie).toBe('session=secret');
+  expect(captured.responseHeaders['Set-Cookie']).toContain('secretB');
+  expect(captured.responseBody).toBe('ok');
+});
+
+test('filters before requesting response bodies and marks capped bodies truncated', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} };
+  const bodyCalls = [];
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} }, attach: async () => {}, detach: async () => {},
+    sendCommand: async (_target, method) => { bodyCalls.push(method); return { body: 'x'.repeat(5000) }; },
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({ filter: ['xhr'] });
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  emit('Network.requestWillBeSent', { requestId: 'doc', type: 'Document', request: { url: 'https://example.test/' } });
+  emit('Network.loadingFinished', { requestId: 'doc' });
+  emit('Network.requestWillBeSent', { requestId: 'xhr', type: 'XHR', request: { url: 'https://example.test/api', postData: 'p'.repeat(5000), headers: { 'X-Long': 'j'.repeat(600) } } });
+  emit('Network.loadingFinished', { requestId: 'xhr' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await x.tools.netRecordStop({});
+  expect(bodyCalls.filter((name) => name === 'Network.getResponseBody')).toHaveLength(1);
+  const record = (await x.tools.netShow({ id: started.recordingId })).requests[0];
+  expect(record.responseBody).toHaveLength(4096);
+  expect(record.responseBodyTruncated).toBe(true);
+  expect(record.requestBody).toHaveLength(4096);
+  expect(record.requestBodyTruncated).toBe(true);
+  expect(record.requestHeaders['X-Long']).toBe('[TRUNCATED]');
+});
+
+test('upload does not detach a recording debugger and only detaches an owned successful attach', async () => {
+  const calls = [];
+  const x = setup({ debugger: {
+    onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+    attach: async (...args) => calls.push(['attach', ...args]), detach: async (...args) => calls.push(['detach', ...args]), sendCommand: async () => ({}),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await x.tools.netRecordStart({});
+  await expect(x.tools.upload({ debugger: true, id: 'e1', paths: [] })).rejects.toMatchObject({ code: 'CANNOT_ACT' });
+  expect(calls).toEqual([['attach', { tabId: 7 }, '1.3']]);
+});
+
+test('upload does not detach when its own debugger attach fails', async () => {
+  const calls = [];
+  const x = setup({
+    debugger: {
+      onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+      attach: async (...args) => { calls.push(['attach', ...args]); throw new Error('busy'); },
+      detach: async (...args) => calls.push(['detach', ...args]), sendCommand: async () => ({}),
+    },
+    scripting: { executeScript: async () => [{ result: {} }] },
+  });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await expect(x.tools.upload({ debugger: true, id: 'e1', paths: [] })).rejects.toMatchObject({ code: 'CANNOT_ACT' });
+  expect(calls).toEqual([['attach', { tabId: 7 }, '1.3']]);
+});
+
+test('recording can be stopped by id independent of the current robber tab', async () => {
+  const calls = [];
+  const x = setup({ debugger: {
+    onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+    attach: async () => {}, detach: async (...args) => calls.push(args), sendCommand: async () => ({}),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({});
+  x.state.robber_tabId = 99;
+  expect(await x.tools.netRecordStop({ id: started.recordingId })).toEqual({ recordingId: started.recordingId, requests: 0 });
+  expect(calls).toEqual([[{ tabId: 7 }]]);
+});
+
+test('recording expiry alarm detaches the saved tab after a worker restart', async () => {
+  const state = {};
+  const first = setup({}, state);
+  await first.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await first.tools.netRecordStart({});
+  const alarmName = `robber-net-recording-${started.recordingId}`;
+  expect(first.scheduledAlarms.get(alarmName).when).toBeGreaterThan(Date.now());
+  expect(state[`robber_net_recording_${started.recordingId}`]).toBe(7);
+
+  const detached = [];
+  setup({ alarms: first.alarms, debugger: {
+    onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+    attach: async () => {}, detach: async (target) => detached.push(target), sendCommand: async () => ({}),
+  } }, state);
+  first.alarmListeners[1]({ name: alarmName });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(detached).toEqual([{ tabId: 7 }]);
+  expect(state[`robber_net_recording_${started.recordingId}`]).toBeUndefined();
+  await first.tools.netRecordStop({ id: started.recordingId });
+});
+
+test('redirects retain each request step in the recording', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} };
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} }, attach: async () => {}, detach: async () => {},
+    sendCommand: async () => ({ body: '', base64Encoded: false }),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({});
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  emit('Network.requestWillBeSent', { requestId: 'redirect', type: 'XHR', request: { method: 'GET', url: 'https://example.test/old' } });
+  emit('Network.requestWillBeSent', { requestId: 'redirect', type: 'XHR', redirectResponse: { status: 302, headers: { Location: 'https://example.test/new' } }, request: { method: 'GET', url: 'https://example.test/new' } });
+  emit('Network.loadingFinished', { requestId: 'redirect' });
+  await x.tools.netRecordStop({});
+  expect((await x.tools.netShow({ id: started.recordingId })).requests).toMatchObject([
+    { url: 'https://example.test/old', status: 302 },
+    { url: 'https://example.test/new' },
+  ]);
+});
+
+test('response ExtraInfo before responseReceived remains merged into that response', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} };
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} }, attach: async () => {}, detach: async () => {},
+    sendCommand: async () => ({ body: '', base64Encoded: false }),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({});
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  emit('Network.requestWillBeSent', { requestId: 'r1', type: 'XHR', request: { url: 'https://example.test/api' } });
+  emit('Network.responseReceivedExtraInfo', { requestId: 'r1', headers: { 'Set-Cookie': 'sid=early; Path=/' } });
+  emit('Network.responseReceived', { requestId: 'r1', response: { status: 200, hasExtraInfo: true, headers: { 'Content-Type': 'application/json' } } });
+  emit('Network.loadingFinished', { requestId: 'r1' });
+  await x.tools.netRecordStop({});
+  const request = (await x.tools.netShow({ id: started.recordingId })).requests[0];
+  expect(request.responseHeaders['Set-Cookie']).toContain('sid=early');
+  expect(request.responseExtraHeaders).toBeUndefined();
+  expect(request.responseExtraSeen).toBeUndefined();
+});
+
+test('redirect hop ExtraInfo is attributed to the correct hop in either event order', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} };
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} }, attach: async () => {}, detach: async () => {},
+    sendCommand: async () => ({ body: '', base64Encoded: false }),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({});
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  emit('Network.requestWillBeSent', { requestId: 'redirect', type: 'XHR', request: { url: 'https://example.test/old', headers: { Cookie: 'old=1' } } });
+  emit('Network.responseReceivedExtraInfo', { requestId: 'redirect', headers: { 'Set-Cookie': 'redirect=old-hop; Path=/' } });
+  emit('Network.requestWillBeSentExtraInfo', { requestId: 'redirect', headers: { Cookie: 'next=2' } });
+  emit('Network.requestWillBeSent', { requestId: 'redirect', type: 'XHR', redirectHasExtraInfo: true,
+    redirectResponse: { status: 302, headers: { Location: 'https://example.test/new' } },
+    request: { url: 'https://example.test/new', headers: {} } });
+  emit('Network.responseReceived', { requestId: 'redirect', response: { status: 200, hasExtraInfo: true, headers: {} } });
+  emit('Network.responseReceivedExtraInfo', { requestId: 'redirect', headers: { 'Set-Cookie': 'new=next-hop; Path=/' } });
+  emit('Network.loadingFinished', { requestId: 'redirect' });
+  await x.tools.netRecordStop({});
+  const requests = (await x.tools.netShow({ id: started.recordingId })).requests;
+  expect(requests[0]).toMatchObject({ url: 'https://example.test/old', status: 302 });
+  expect(requests[0].requestHeaders.Cookie).toBe('old=1');
+  expect(requests[0].responseHeaders['Set-Cookie']).toContain('old-hop');
+  expect(requests[0].responseExtraHeaders).toBeUndefined();
+  expect(requests[0].responseExtraSeen).toBeUndefined();
+  expect(requests[1].url).toBe('https://example.test/new');
+  expect(requests[1].requestHeaders.Cookie).toBe('next=2');
+  expect(requests[1].responseHeaders['Set-Cookie']).toContain('next-hop');
+});
+
+test('redirect at the record cap finalizes the captured hop and ignores later-hop events', async () => {
+  const events = { listeners: [], addListener(fn) { this.listeners.push(fn); }, removeListener() {} };
+  const x = setup({ debugger: {
+    onEvent: events, onDetach: { addListener() {}, removeListener() {} }, attach: async () => {}, detach: async () => {}, sendCommand: async () => ({}),
+  } });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  const started = await x.tools.netRecordStart({});
+  const emit = (method, params) => events.listeners[0]({ tabId: 7 }, method, params);
+  for (let i = 0; i < 199; i++) {
+    emit('Network.requestWillBeSent', { requestId: `done-${i}`, type: 'XHR', request: { url: `https://example.test/${i}` } });
+    emit('Network.loadingFailed', { requestId: `done-${i}` });
+  }
+  emit('Network.requestWillBeSent', { requestId: 'last', type: 'XHR', request: { url: 'https://example.test/last' } });
+  emit('Network.requestWillBeSent', { requestId: 'last', type: 'XHR', redirectResponse: { status: 302 }, request: { url: 'https://example.test/ignored' } });
+  emit('Network.responseReceived', { requestId: 'last', response: { status: 200 } });
+  emit('Network.loadingFinished', { requestId: 'last' });
+  await x.tools.netRecordStop({});
+  const requests = (await x.tools.netShow({ id: started.recordingId })).requests;
+  expect(requests).toHaveLength(200);
+  expect(requests.at(-1)).toMatchObject({ url: 'https://example.test/last', status: 302 });
+});
+
+test('successful upload detaches its own debugger session', async () => {
+  const calls = [];
+  const x = setup({
+    debugger: {
+      onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+      attach: async (...args) => calls.push(['attach', ...args]), detach: async (...args) => calls.push(['detach', ...args]),
+      sendCommand: async (_target, method) => method === 'DOM.getDocument' ? { root: { nodeId: 1 } } : method === 'DOM.querySelector' ? { nodeId: 2 } : {},
+    },
+    scripting: { executeScript: async ({ func, world }) => world === 'MAIN' ? [{ result: [] }]
+      : func.name === 'snapshotPage' ? [{ result: { title: 'page', embedded: [] } }]
+        : [{ result: {} }] },
+  });
+  await x.tools.open({ url: 'https://example.test/', tab: 'active' });
+  await x.tools.upload({ debugger: true, id: 'e1', paths: [], snap: true });
+  expect(calls).toEqual([['attach', { tabId: 7 }, '1.3'], ['detach', { tabId: 7 }]]);
 });
 
 test('data-only tool returns the selected block without building a snapshot', async () => {

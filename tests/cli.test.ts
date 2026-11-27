@@ -88,6 +88,16 @@ describe("command table", () => {
     }
   });
 
+  test("network commands validate filters and reject raw summaries", async () => {
+    expect(Object.keys(COMMANDS)).toEqual(expect.arrayContaining(["net record start", "net record stop", "net show"]));
+    const badFilter = await cli(["net", "record", "start", "--filter", "xhr,beacon"]);
+    expect(badFilter.code).toBe(2);
+    expect(badFilter.errJson.error.code).toBe("USAGE");
+    const conflicting = await cli(["net", "show", "--raw", "--summary"]);
+    expect(conflicting.code).toBe(2);
+    expect(conflicting.errJson.error.code).toBe("USAGE");
+  });
+
   // COMMANDS.md rows look like: | `service start\|stop` | ... | <status> |
   test("parity with COMMANDS.md", () => {
     const md = readFileSync(join(ROOT, "COMMANDS.md"), "utf8");

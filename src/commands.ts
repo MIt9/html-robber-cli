@@ -79,6 +79,35 @@ export const COMMANDS: Record<string, Cmd> = {
       return tool("data", { name: args[0], maxBytes });
     },
   },
+  "net record start": {
+    description: "Record network requests from robber's current tab",
+    options: { filter: { type: "string", description: "Comma-separated request types: xhr,fetch,doc" } },
+    sideEffect: "local", output: "{recordingId, filter}; debugger attached while recording",
+    examples: ["robber net record start", "robber net record start --filter xhr,fetch,doc"],
+    run: ({ opts }) => {
+      const filter = typeof opts.filter === "string" ? opts.filter.split(",").map((v) => v.trim()).filter(Boolean) : undefined;
+      if (filter && (!filter.length || filter.some((v) => !["xhr", "fetch", "doc"].includes(v)) || new Set(filter).size !== filter.length)) usage("--filter must be a comma-separated list of xhr,fetch,doc");
+      return tool("netRecordStart", { ...(filter && { filter }) });
+    },
+  },
+  "net record stop": {
+    description: "Stop network recording and detach the debugger",
+    args: [{ name: "id", description: "Recording id (defaults to the latest active recording)" }],
+    sideEffect: "local", output: "{recordingId, requests}",
+    examples: ["robber net record stop", "robber net record stop rec-1"],
+    run: ({ args }) => tool("netRecordStop", { ...(args[0] && { id: args[0] }) }),
+  },
+  "net show": {
+    description: "Show captured network requests or a grouped endpoint summary",
+    args: [{ name: "id", description: "Recording id (defaults to the latest recording)" }],
+    options: { summary: { type: "boolean", description: "Group requests by endpoint" }, raw: { type: "boolean", description: "Show unredacted values for this command only; raw values are never stored on disk" } },
+    sideEffect: "none", output: "{recordingId, requests:[...]}; or grouped endpoints with --summary",
+    examples: ["robber net show", "robber net show rec-1 --summary", "robber net show --raw"],
+    run: ({ args, opts }) => {
+      if (opts.raw && opts.summary) usage("--raw cannot be combined with --summary");
+      return tool("netShow", { ...(args[0] && { id: args[0] }), summary: !!opts.summary, raw: !!opts.raw });
+    },
+  },
   wait: {
     description: "Wait until one or more conditions hold on robber's current tab",
     options: {

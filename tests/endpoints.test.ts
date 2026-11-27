@@ -34,3 +34,25 @@ test("GET GraphQL operations and samples", () => {
   expect(result.find(e => e.graphql === "Viewer")?.sample).toEqual({ status: 204, body: "" });
   expect(result.find(e => e.graphql === "Named")?.sample?.body.length).toBe(500);
 });
+
+test("groups repeated GraphQL operations and merges variable names and statuses", () => {
+  const result = groupEndpoints([
+    { method: "POST", url: "https://api.example.test/graphql", requestBody: JSON.stringify({ query: "query Viewer($id: ID!) { viewer(id: $id) { name } }", variables: { id: 1 } }), status: 200, responseBody: "first" },
+    { method: "POST", url: "https://api.example.test/graphql", requestBody: JSON.stringify({ query: "query Viewer($cursor: String) { viewer { name } }", variables: { cursor: "private-cursor" } }), status: 503, responseBody: "second" },
+  ]);
+  expect(result).toHaveLength(1);
+  expect(result[0]).toMatchObject({ graphql: "Viewer", count: 2, body: ["cursor", "id"], statuses: [200, 503] });
+  expect(JSON.stringify(result)).not.toContain("private-cursor");
+});
+
+test("prefers a nonempty successful response sample after an empty response", () => {
+  const result = groupEndpoints([
+    { method: "GET", url: "https://api.example.test/items", status: 204, responseBody: "" },
+    { method: "GET", url: "https://api.example.test/items", status: 200, responseBody: '{"items":[1]}' },
+    { method: "GET", url: "https://api.example.test/items", status: 200, responseBody: "x".repeat(600) },
+  ]);
+  expect(result).toHaveLength(1);
+  expect(result[0]?.count).toBe(3);
+  expect(result[0]?.sample).toEqual({ status: 200, body: '{"items":[1]}' });
+  expect(result[0]?.sample?.body.length).toBeLessThanOrEqual(500);
+});

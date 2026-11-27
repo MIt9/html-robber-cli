@@ -46,7 +46,10 @@ export function groupEndpoints(records: HttpRecord[]): Endpoint[] {
     endpoint.body = unique([...endpoint.body, ...fields]);
     if (record.status !== undefined) endpoint.statuses = [...new Set([...endpoint.statuses, record.status])].sort((a, b) => a - b);
     endpoint.needs = { cookies: unique([...endpoint.needs.cookies, ...needs.cookies]), headers: unique([...endpoint.needs.headers, ...needs.headers]) };
-    if (!endpoint.sample && record.status !== undefined && record.status >= 200 && record.status < 300) endpoint.sample = { status: record.status, body: (record.responseBody ?? "").slice(0, 500) };
+    if (record.status !== undefined && record.status >= 200 && record.status < 300) {
+      const sample = { status: record.status, body: (record.responseBody ?? "").slice(0, 500) };
+      if (!endpoint.sample || (!endpoint.sample.body.trim() && sample.body.trim())) endpoint.sample = sample;
+    }
   }
   return [...groups.values()].sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
 }
