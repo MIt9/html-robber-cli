@@ -1,0 +1,70 @@
+# robber — commands
+
+Status: `planned` → `implemented` (tests pass, fake extension) → `verified` (worked live on a real site).
+Side effect: `none` / `nav` (navigates, no remote state change) / `confirm` (preview unless `--confirm`
+when rules flag a side effect).
+
+Global flags: `--json`, `--text`, `--tab active`, `--snap` (actions: full snapshot instead of diff).
+
+## Recon
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `open <url>` | `--tab active`, `--wait-net-idle` | compact snapshot | nav | v1 | planned |
+| `snap` | `--full` (no truncation) | compact snapshot of current tab | none | v1 | planned |
+| `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | planned |
+| `data [<name>]` | `--max-bytes N` | list of embedded data blocks, or the named block's JSON | none | v1 | planned |
+| `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | planned |
+| `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators | none | v1 | planned |
+| `site clear <host>` | | removes cache file | none (local) | v1 | planned |
+
+## Actions
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `follow <id>` | | diff (new url + changes) | nav | v1 | planned |
+| `click <id>` | `--confirm` | diff, or preview if flagged | confirm | v1 | planned |
+| `fill <id> <text>` | | diff (value, validation messages) | none (no submit) | v1 | planned |
+| `form fill <formId>` | `--data '<json>'`, `--confirm` | without confirm: mapping plan + unmatched keys; with: diff | confirm | v1 | planned |
+| `upload <id> <path...>` | `--debugger`, `--confirm` | diff (files attached) | confirm | v1 | planned |
+| `submit <id>` | `--confirm` | preview, or diff incl. triggered requests | confirm | v1 | planned |
+
+## Network
+
+| Command | Args / flags | Result | Side effect | Phase | Status |
+|---|---|---|---|---|---|
+| `net record start` | `--filter xhr,fetch,doc` | recording id (debugger attached) | none | v1 | planned |
+| `net record stop` | | recording id, request count | none | v1 | planned |
+| `net show [<id>]` | `--summary`, `--raw` | redacted requests, or endpoints grouped by method + path template | none | v1 | planned |
+
+## Lifecycle (per skill)
+
+| Command | Result | Phase | Status |
+|---|---|---|---|
+| `service start\|stop\|status\|resume` | service state, versions, HALT reason | v1 | planned |
+| `config get\|set\|unset <key>` | `port`, `laya.threshold`, `laya.router` | v1 | planned |
+| `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | planned |
+| `extension install\|path` | unpacked extension location + load steps | v1 | planned |
+| `update [--check]` | version info / update | v1 | planned |
+| `queue list\|show\|cancel` | jobs, state, result | v1 | planned |
+
+## Later
+
+| Command | Phase |
+|---|---|
+| `trace start\|stop\|export` | v2 |
+| `scroll`, `screenshot` | when a real site needs it |
+| download capture in action results | later |
+| `--backend agent-browser` (sessionless pages) | later |
+| `snap --rank` (Laya element classification) | later |
+
+## Error codes
+
+| Code | Exit | Meaning |
+|---|---|---|
+| `USAGE` | 2 | bad args / conflicting flags |
+| `HALT` | 3 | login wall / captcha / checkpoint; `service resume` required |
+| `NOT_CONNECTED` | 4 | extension not connected |
+| `STALE_REF` | 5 | element id from an old snapshot; run `snap` |
+| `PORT_IN_USE` | 8 | port owned by another process (port + PID + hint) |
+| `TIMEOUT`, `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |

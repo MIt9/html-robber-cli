@@ -1,0 +1,142 @@
+# robber — spec
+
+Fast, cheap reconnaissance and actions on unknown websites through the user's real Chrome session
+(logins, cookies). Primary consumer: an AI agent that needs to understand a site quickly to act on it
+or to build a dedicated CLI for it.
+
+Built per the `cli-extension-tool-builder` skill. Rules source:
+`/Users/d.bilukcha/work/soc-media-ex/MCP-TO-CLI-PRINCIPLES.md`. Reference implementation:
+`/Users/d.bilukcha/work/linkedin-cli`.
+
+## Goals
+
+1. **Cheap**: compact snapshots (links, interactive elements, forms, embedded data), never raw DOM.
+   Diff after actions, not full re-snapshots. Site map cached on disk so repeat visits cost ~0 tokens.
+2. **Real session**: everything runs in the user's Chrome with their auth.
+3. **Recon for new CLIs**: network capture grouped into endpoints, embedded JSON discovery, stable
+   locators — the raw facts an agent needs to write a new CLI's `COMMANDS.md`.
+4. **Fast element lookup**: Laya picks the element matching an intent from snapshot candidates locally.
+
+## Non-goals
+
+- Autonomous navigation toward a goal (that is `laya-browser-use`).
+- Captcha / anti-bot bypass (HALT instead).
+- Mass crawling (site map grows only from real visits).
+- Generating docs/code — CLI returns grouped facts, the agent writes documents.
+
+## Architecture
+
+```
+robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extension --> site
+                                  |
+                                  +--> laya-cli serve --router (daemon, subprocess)
+```
+
+- **Stack**: Bun + TypeScript, single compiled binary. Extension: classic MV3 service worker, pinned ID
+  via `key` in `manifest.json`.
+- **Service**: binds `127.0.0.1:47891`. Owns queue, HALT, serialisation, safety rules, site cache,
+  secret redaction, file reads for upload, Laya calls. One owner via pid/lock file.
+- **Extension**: dumb adapter — snapshot, act, network capture, structured errors. Holds no safety rules.
+  Accepts connections only from its pinned origin. Protocol: `hello{version}`, `reject{reason}`,
+  `resume`, `reload`; compatibility by `major.minor`.
+- **State dir**: `~/.html-robber` (mode 700, env override `ROBBER_HOME`), token file 600.
+  - `sites/<host>.json` — cached site map (pages, forms, endpoints, embedded data keys, locators).
+  - `net/<session>.json` — redacted network recordings.
+  - queue DB (`bun:sqlite`).
+- **Versions**: one version in `package.json` and `extension/manifest.json`, bumped together on every change.
+
+## Tabs
+
+- Default: own tab group `robber`; does not touch the user's tabs.
+- `--tab active`: attach to the user's currently active tab (e.g. after a manual login).
+
+## Snapshot (compact)
+
+- `title`, `url`, main text truncated (~2k chars).
+- `links`: text + href, deduped.
+- `elements`: interactive elements — `id`, role, accessible name, type, value, disabled.
+- `forms`: id, action, method, fields (element ids).
+- `embedded`: detected embedded data with size — JSON-LD, `__NEXT_DATA__`, `__NUXT__`,
+  `__APOLLO_STATE__`, `window.__INITIAL_STATE__`.
+- `unsupported`: markers for cross-origin iframes, canvas, closed shadow DOM.
+- Open shadow DOM included; same-origin iframes included.
+
+### Element ids and locators
+
+- Ids (`e1`, `e2`, …) are scoped to one snapshot. Extension keeps id → DOM node map.
+- Each element also carries a **stable locator**, in priority order: role + accessible name →
+  `data-testid` / `id` → CSS path (fallback). Locators are what a future CLI reuses.
+- Stale id after navigation/re-render → error `STALE_REF` with hint "run `robber snap`". No guessing.
+
+## Laya (`find`)
+
+- Candidates = snapshot elements (role, name, type, nearby label, form context).
+- Service calls `laya-cli` daemon (`serve --router` for multilingual pages) → top-3 with confidence.
+- Confidence below threshold (`config set laya.threshold`, tuned on 3–4 real sites) → return top-10
+  candidates, no action, `confident: false`.
+- Laya never acts by itself. Also used by `form fill` to map data keys to fields.
+- Daemon not running → service starts it; Laya unavailable → `find` falls back to returning candidates
+  ranked by simple text match, flagged `laya: false`.
+- Open check: `--router` speed/quality on 1–2 Ukrainian pages before fixing the default.
+
+## Actions and safety
+
+- No confirmation: `open`, `follow`, `snap`, `find`, `wait`, `data`, `net`, `site`, read-only `click`.
+- **Side-effect detection** by deterministic rules (not Laya): form submit, non-GET method, button/link
+  text matching buy/pay/order/delete/remove/send/post/publish/confirm/subscribe (+ uk/ru equivalents),
+  `type=submit`. Matching actions without `--confirm` return a **preview** (what would happen), exit 0,
+  `preview: true`.
+- Actions return a **diff**: new url, elements appeared/disappeared, validation messages, network
+  requests triggered by the action. `--snap` returns the full snapshot instead.
+- **HALT**: login wall, captcha, checkpoint → extension reports structured error, service persists HALT
+  and refuses all jobs until `robber service resume`.
+- Interrupted side-effect job → `unverified`, never auto-retried.
+
+## Forms
+
+- `form fill <formId> --data '<json>'`: keys matched to fields by label/name/placeholder via Laya.
+  Without `--confirm`: returns mapping plan (key → field, confidence) + unmatched keys; types nothing.
+- Supports native inputs, textarea, `<select>`, checkbox, radio. Custom comboboxes: later (use
+  `click` + `find`).
+- `submit` is a separate command.
+
+## Upload
+
+- `upload <id> <path...>`: service validates and reads file(s), sends bytes; content script sets them via
+  `DataTransfer`. `--debugger`: `chrome.debugger` + `DOM.setFileInputFiles` fallback.
+- Limit ~25 MB total. Extension never sees filesystem paths.
+
+## Network capture
+
+- `chrome.debugger` attached only between `net record start` and `stop` (yellow banner only then).
+- `net show --summary`: requests grouped into endpoints — method + path template, query/body params,
+  sample response (truncated), whether cookies / CSRF header are required.
+
+## Secret redaction (always on)
+
+- Masked in network recordings, site cache, any output: `Authorization`, `Cookie`, `Set-Cookie`,
+  CSRF tokens, password/card/cvv fields, JWT-looking values.
+- Stored as facts only ("needs cookie `session`, header `x-csrf-token`").
+- Raw values only with explicit `--raw`, never written to disk by default.
+
+## Output contract
+
+- JSON when stdout is not a TTY; readable text on a TTY. Override: `--json` / `--text` →
+  `ROBBER_CLI_FORMAT=json|text` → TTY. Both flags → usage error.
+- Errors: `Error:` + `Hint:` on TTY; JSON object on stderr otherwise. Same exit codes.
+- Exit codes: 0 ok (incl. preview), 1 error, 2 usage, 3 HALT, 4 extension not connected,
+  5 `STALE_REF`, 8 port conflict.
+- One command table feeds `--help`, `--help --json`, validation and parity test against `COMMANDS.md`.
+
+## Roadmap
+
+- **v1**: everything in `COMMANDS.md` marked v1.
+- **v2**: `trace start|stop|export` (actions + stable locators + triggered requests → JSON scenario).
+- **Later**: agent-browser backend for sessionless pages; download capture (`chrome.downloads`);
+  custom comboboxes; `--rank` (Laya classifies elements to trim output); `scroll`, `screenshot`
+  (added when a real site needs them).
+
+## Delivery
+
+TDD slices per the skill, one at a time. Mark "implemented" vs "verified live" separately in
+`COMMANDS.md` — passing tests with a fake extension is not "works".
