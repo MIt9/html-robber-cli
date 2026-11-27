@@ -101,6 +101,27 @@ export const COMMANDS: Record<string, Cmd> = {
     examples: ['robber fill e1 "alice@example.com"', 'robber fill e1 "hello" --snap'],
     run: ({ args, opts }) => tool("fill", { id: args[0]!, text: args[1]!, snap: !!opts.snap }),
   },
+  "form fill": {
+    description: "Map JSON data keys to form fields by meaning; previews plan unless --confirm is passed",
+    args: [{ name: "formId", description: "Form id from the latest snapshot (e.g. f1)", required: true }],
+    options: {
+      data: { type: "string", description: "JSON object of field keys to values (required)" },
+      confirm: CONFIRM,
+      snap: SNAP_FLAG,
+    },
+    sideEffect: "confirm", output: "{preview:true, formId, plan, lowConfidence, unmatched} without --confirm; diff with --confirm",
+    examples: [`robber form fill f1 --data '{"email":"a@b.com"}'`, `robber form fill f1 --data '{"email":"a@b.com"}' --confirm`],
+    run: ({ args, opts }) => {
+      if (typeof opts.data !== "string" || !opts.data.trim()) usage("--data '<json>' is required", `Example: robber form fill ${args[0]!} --data '{"email":"a@b.com"}'`);
+      let parsed: unknown;
+      try { parsed = JSON.parse(opts.data as string); } catch { usage("--data must be valid JSON", "Pass a JSON object like '{\"email\":\"a@b.com\"}'"); }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) usage("--data must be a JSON object");
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!["string", "number", "boolean"].includes(typeof v)) usage(`Field "${k}" value must be a string, number or boolean`);
+      }
+      return rpc("formFill", { formId: args[0]!, data: parsed, confirm: !!opts.confirm, snap: !!opts.snap }, live(loadCfg()));
+    },
+  },
   submit: {
     description: "Submit a form by form id (f1) or element id (previews if flagged unless --confirm)",
     args: [SUBMIT_ARG],

@@ -222,6 +222,32 @@ describe("actPage (ticket 04)", () => {
     const stale = actPage({ action: "click", id: "e2", expectedGen: tBtn.snapGen + 1 }, w);
     expect(stale.code).toBe("STALE_REF");
   });
+
+  test("actPage fillForm fills multiple fields (text, select, checkbox, radio)", () => {
+    const w = dom(`
+      <form id="fm">
+        <input id="nm" type="text" />
+        <select id="sel"><option value="a">A</option><option value="b">B</option></select>
+        <input id="cb" type="checkbox" />
+        <input id="rd" type="radio" />
+      </form>
+    `);
+    snapshotPage({}, w);
+    const res = actPage({
+      action: "fillForm",
+      items: [
+        { id: "e1", value: "Alice" },
+        { id: "e2", value: "B" },
+        { id: "e3", value: true },
+        { id: "e4", value: true },
+      ],
+    }, w);
+    expect(res.ok).toBe(true);
+    expect(w.document.getElementById("nm").value).toBe("Alice");
+    expect(w.document.getElementById("sel").value).toBe("b");
+    expect(w.document.getElementById("cb").checked).toBe(true);
+    expect(w.document.getElementById("rd").checked).toBe(true);
+  });
 });
 
 describe("diffSnapshots (ticket 04)", () => {

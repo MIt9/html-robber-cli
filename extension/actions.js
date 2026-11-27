@@ -7,6 +7,93 @@ function actPage(opts = {}, win = window) {
     }
     const refs = win.__robberRefs;
     const forms = win.__robberForms;
+    const doc = win.document;
+    const tag = (n) => (n.tagName || '').toUpperCase();
+    const isDisabled = (n) => Boolean(n.disabled || n.closest?.('fieldset[disabled]') || n.getAttribute?.('aria-disabled') === 'true');
+    const perfBefore = win.performance?.getEntriesByType ? win.performance.getEntriesByType('resource').length : 0;
+    const urlBefore = win.location?.href ?? '';
+
+    const fillOne = (target, tid, rawVal) => {
+      const t = tag(target);
+      const ty = t === 'INPUT' ? (target.type || 'text').toLowerCase() : '';
+      if (isDisabled(target)) return { error: `Element ${tid} is disabled.`, code: 'CANNOT_ACT' };
+      if (t === 'INPUT' && (ty === 'checkbox' || ty === 'radio')) {
+        let want;
+        if (typeof rawVal === 'boolean') want = rawVal;
+        else {
+          const low = String(rawVal ?? '').trim().toLowerCase();
+          if (['true', '1', 'yes', 'on', 'checked'].includes(low)) want = true;
+          else if (['false', '0', 'no', 'off', 'unchecked', ''].includes(low)) want = false;
+          else return { error: `Invalid boolean value for ${ty} ${tid}.`, code: 'CANNOT_ACT' };
+        }
+        if (ty === 'radio') {
+          if (!want) return { error: `Cannot uncheck radio button ${tid}.`, code: 'CANNOT_ACT' };
+          if (!target.checked) target.click();
+        } else if (Boolean(target.checked) !== want) {
+          target.click();
+        }
+        return { ok: true };
+      }
+      const text = String(rawVal ?? '');
+      if (target.readOnly) return { error: `Element ${tid} is read-only.`, code: 'CANNOT_ACT' };
+      const ce = target.getAttribute?.('contenteditable')?.toLowerCase();
+      const isCe = ce === '' || ce === 'true' || ce === 'plaintext-only';
+      const nonFillInput = new Set(['hidden', 'file', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio']);
+      const strictTypedInput = new Set(['number', 'date', 'datetime-local', 'month', 'week', 'time', 'color', 'range']);
+
+      if (t === 'INPUT') {
+        if (nonFillInput.has(ty)) return { error: `Cannot fill input of type ${ty}.`, code: 'CANNOT_ACT' };
+        target.focus?.();
+        const set = Object.getOwnPropertyDescriptor(win.HTMLInputElement?.prototype || {}, 'value')?.set;
+        if (set) set.call(target, text); else target.value = text;
+        if (strictTypedInput.has(ty) && text !== '' && target.value === '') {
+          return { error: `Value rejected by ${ty} input ${tid}.`, code: 'CANNOT_ACT' };
+        }
+      } else if (t === 'TEXTAREA') {
+        target.focus?.();
+        const set = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
+        if (set) set.call(target, text); else target.value = text;
+      } else if (t === 'SELECT') {
+        target.focus?.();
+        const opt = [...target.options].find((o) => o.value === text || o.textContent?.trim() === text);
+        if (!opt) return { error: `No matching option in ${tid}.`, code: 'CANNOT_ACT' };
+        target.value = opt.value;
+      } else if (isCe) {
+        target.focus?.();
+        let inserted = false;
+        try {
+          if (typeof doc.execCommand === 'function') {
+            doc.execCommand('selectAll', false);
+            inserted = !!doc.execCommand('insertText', false, text);
+          }
+        } catch { inserted = false; }
+        if (!inserted) target.textContent = text;
+      } else {
+        return { error: `Element ${tid} (${t.toLowerCase()}) cannot be filled.`, code: 'CANNOT_ACT' };
+      }
+      const EventCtor = win.Event || Event;
+      target.dispatchEvent(new EventCtor('input', { bubbles: true }));
+      target.dispatchEvent(new EventCtor('change', { bubbles: true }));
+      return { ok: true };
+    };
+
+    if (opts.action === 'fillForm') {
+      if (!refs || typeof refs.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+      const items = Array.isArray(opts.items) ? opts.items : [];
+      const resolved = [];
+      for (const item of items) {
+        const fid = String(item?.id ?? '');
+        const node = refs.get(fid);
+        if (!node || !node.isConnected) return { error: node ? `Element ${fid} is no longer on the page.` : `Element ${fid} is not in the latest snapshot.`, code: 'STALE_REF' };
+        resolved.push([node, fid, item.value]);
+      }
+      for (const [node, fid, val] of resolved) {
+        const res = fillOne(node, fid, val);
+        if (res.error) return res;
+      }
+      return { ok: true, perfBefore, urlBefore };
+    }
+
     const id = String(opts.id ?? '');
     const isFormId = /^f\d+$/.test(id);
     let el = null;
@@ -19,12 +106,6 @@ function actPage(opts = {}, win = window) {
       el = refs.get(id);
       if (!el || !el.isConnected) return { error: el ? `Element ${id} is no longer on the page.` : `Element ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
     }
-
-    const doc = el.ownerDocument || win.document;
-    const tag = (n) => (n.tagName || '').toUpperCase();
-    const isDisabled = (n) => Boolean(n.disabled || n.closest?.('fieldset[disabled]') || n.getAttribute?.('aria-disabled') === 'true');
-    const perfBefore = win.performance?.getEntriesByType ? win.performance.getEntriesByType('resource').length : 0;
-    const urlBefore = win.location?.href ?? '';
 
     if (opts.action === 'submit') {
       const form = tag(el) === 'FORM' ? el : (el.form || el.closest?.('form'));

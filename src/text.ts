@@ -115,6 +115,22 @@ VIEWS.find = (r) => [
     ? r.matches.map((m: any) => `  ${m.id} (${m.confidence.toFixed(2)}) ${m.role} ${JSON.stringify(m.name)}${m.type ? ` ${m.type}` : ""}${m.formId ? ` [${m.formId}]` : ""}${m.locators?.[0] ? `  ${cut(m.locators[0], 50)}` : ""}`)
     : ["  (no matching candidates)"]),
 ].join("\n");
+VIEWS["form fill"] = (r) => {
+  if (!r?.preview) {
+    return [
+      fmtDiff(r),
+      ...(r?.lowConfidence?.length ? ["", "Low confidence (skipped):", ...r.lowConfidence.map((l: any) => `  ${JSON.stringify(l.key)} ~ ${l.id} ${JSON.stringify(l.name)} (${l.confidence.toFixed(2)})`)] : []),
+      ...(r?.unmatched?.length ? ["", `Unmatched: ${r.unmatched.join(", ")}`] : []),
+    ].join("\n");
+  }
+  return [
+    `Form ${r.formId} · laya: ${r.laya ? "true" : "false (text fallback)"}`,
+    ...(r.plan?.length ? ["Plan:", ...r.plan.map((p: any) => `  ${JSON.stringify(p.key)} -> ${p.id} ${p.role} ${JSON.stringify(p.name)} (${p.confidence.toFixed(2)}) = ${cut(String(p.value), 40)}`)] : ["Plan: (none)"]),
+    ...(r.lowConfidence?.length ? ["Low confidence (skipped):", ...r.lowConfidence.map((l: any) => `  ${JSON.stringify(l.key)} ~ ${l.id} ${JSON.stringify(l.name)} (${l.confidence.toFixed(2)})`)] : []),
+    ...(r.unmatched?.length ? [`Unmatched: ${r.unmatched.join(", ")}`] : []),
+    ...(r.hint ? [`Hint: ${r.hint}`] : []),
+  ].join("\n");
+};
 
 // Only line feeds produced by the renderer are allowed to reach a terminal.
 const terminalSafe = (s: string) => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");

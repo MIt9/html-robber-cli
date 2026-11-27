@@ -301,7 +301,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     // Do not rely on string replacement: CSS can transform rendered sensitive text.
     const hasSecretText = main && secretTextControls.some((el) => contains(main, el));
     const text = clean(main ? (hasSecretText ? safeText(main, true) : main.innerText ?? textOf(main)) : '');
-    const snap = { title: clean(docTitle(doc), 300), url: redactUrl(docUrl(doc)), text: full ? text : text.slice(0, TEXT_MAX), textLength: text.length };
+    const snap = { title: clean(docTitle(doc), 300), url: redactUrl(docUrl(doc)), text: full ? text : text.slice(0, TEXT_MAX), textLength: text.length, snapGen: win.__robberSnapGen };
     if (!full && text.length > TEXT_MAX) snap.truncated = true;
     Object.assign(snap, { elements, links, forms: formsOut, unsupported });
     const omEls = Math.max(0, elementsTotal - MAX_ELEMENTS) + skippedEls, omLinks = Math.max(0, linksTotal - MAX_LINKS) + skippedLinks;

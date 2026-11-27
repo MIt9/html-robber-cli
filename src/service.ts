@@ -6,6 +6,7 @@ import { ensureDir, layaRouterSource, layaThresholdSource, VERSION, type Cfg } f
 import { CliError } from "./errors";
 import { compatible, pinnedId } from "./ext";
 import { findElements } from "./find";
+import { planFormFill } from "./form";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
 import { classify, type Action, type Target } from "./rules";
@@ -55,6 +56,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   follow: { kind: "read", timeout: 60_000 },
   click: { kind: "write", timeout: 30_000 },
   fill: { kind: "read", timeout: 20_000 },
+  fillForm: { kind: "write", timeout: 30_000 },
   submit: { kind: "write", timeout: 60_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
@@ -379,6 +381,57 @@ export async function startService(cfg: Cfg) {
         threshold: layaThresholdSource(cfg.dir).value,
         router: layaRouterSource(cfg.dir).value,
       });
+    },
+    formFill: async (p, signal) => {
+      const formId = String(p.formId ?? "").trim();
+      if (!formId) throw new CliError("USAGE", "formId is required");
+      if (!p.data || typeof p.data !== "object" || Array.isArray(p.data)) throw new CliError("USAGE", "--data must be a JSON object");
+      for (const [k, v] of Object.entries(p.data)) {
+        if (!["string", "number", "boolean"].includes(typeof v)) {
+          throw new CliError("USAGE", `Field "${k}" value must be a string, number or boolean.`);
+        }
+      }
+
+      const halt = q.getHalt();
+      if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });
+      for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
+      const haltAfterWait = q.getHalt();
+      if (haltAfterWait) throw new CliError("HALT", `Service is halted: ${haltAfterWait.reason}`, HALT_HINT, { halt: haltAfterWait });
+      if (!authed()) throw notReady();
+
+      const enqueueOne = async (toolName: string, args: Record<string, unknown>, ms: number, persistedArgs: Record<string, unknown> = args) => {
+        const job = q.enqueue(toolName, args, TOOLS[toolName]!.kind, ms, QUEUE_WAIT_MS, persistedArgs);
+        const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
+        signal?.addEventListener("abort", onAbort);
+        if (signal?.aborted) onAbort();
+        kick();
+        const r = await waitFor(job.id);
+        signal?.removeEventListener("abort", onAbort);
+        if (r instanceof CliError) throw r;
+        if (r.state === "done") return r.result;
+        throw jobError(r);
+      };
+
+      const snap = (await enqueueOne("snap", { full: true }, TOOLS.snap!.timeout)) as { snapGen?: number };
+      const planned = await planFormFill(snap, formId, p.data as Record<string, unknown>, {
+        threshold: layaThresholdSource(cfg.dir).value,
+        router: layaRouterSource(cfg.dir).value,
+      });
+
+      const publicPlan = { ...planned, plan: planned.plan.map(({ rawValue: _r, ...rest }) => rest) };
+      if (!p.confirm) return publicPlan;
+      if (planned.plan.length === 0) return { ...publicPlan, hint: "No fields matched above threshold; nothing filled." };
+
+      const items = planned.plan.map((f) => ({ id: f.id, value: f.rawValue }));
+      const redactedItems = planned.plan.map((f) => ({ id: f.id, value: f.value }));
+      const fullArgs = { items, snap: !!p.snap, ...(snap?.snapGen != null && { expectedGen: snap.snapGen }) };
+      const persisted = { items: redactedItems, snap: !!p.snap, ...(snap?.snapGen != null && { expectedGen: snap.snapGen }) };
+      const diff = (await enqueueOne("fillForm", fullArgs, TOOLS.fillForm!.timeout, persisted)) as Record<string, unknown>;
+      return {
+        ...diff,
+        ...(planned.lowConfidence.length && { lowConfidence: planned.lowConfidence }),
+        ...(planned.unmatched.length && { unmatched: planned.unmatched }),
+      };
     },
     queue: (p) => {
       if (p.op === "list") return { jobs: q.list(p.state).map(view), counts: q.counts() };

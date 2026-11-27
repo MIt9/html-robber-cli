@@ -53,9 +53,10 @@ export class Queue {
   }
 
   // deadline: a job still queued after created + timeout + wait is never started (its caller has given up).
-  enqueue(tool: string, args: object, kind: Kind, timeoutMs: number, waitMs = 60_000): Job {
+  enqueue(tool: string, args: object, kind: Kind, timeoutMs: number, waitMs = 60_000, persistedArgs: object = args): Job {
     const t = this.now();
-    return this.row("INSERT INTO jobs (tool,args,kind,state,timeout_ms,deadline,created_at) VALUES (?,?,?,'queued',?,?,?) RETURNING *", tool, JSON.stringify(args), kind, timeoutMs, t + timeoutMs + waitMs, t)!;
+    const row = this.row("INSERT INTO jobs (tool,args,kind,state,timeout_ms,deadline,created_at) VALUES (?,?,?,'queued',?,?,?) RETURNING *", tool, JSON.stringify(persistedArgs), kind, timeoutMs, t + timeoutMs + waitMs, t)!;
+    return { ...row, args };
   }
   expire(): Job[] {
     return (this.db.query("SELECT id FROM jobs WHERE state='queued' AND deadline<=?").all(this.now()) as any[])
