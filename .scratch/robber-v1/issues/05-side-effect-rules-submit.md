@@ -4,11 +4,11 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** verified live 2026-11-27
 
-- [ ] Rules flag: form submit, non-GET method, `type=submit`, text matching buy/pay/order/delete/remove/send/post/publish/confirm/subscribe and uk/ru equivalents
-- [ ] Flagged action without `--confirm` → `preview: true`, describes what would happen, exit 0, nothing executed
-- [ ] `click` routes through the same rules
-- [ ] `submit` with `--confirm` returns diff incl. triggered requests
-- [ ] Interrupted side-effect job marked `unverified`, never auto-retried
-- [ ] Table-driven tests for the rules (positive and negative cases, all three languages)
+- [x] Rules flag: form submit, non-GET method, `type=submit`, text matching buy/pay/order/delete/remove/send/post/publish/confirm/subscribe and uk/ru equivalents
+- [x] Flagged action without `--confirm` → `preview: true`, describes what would happen, exit 0, nothing executed
+- [x] `click` routes through the same rules
+- [x] `submit` with `--confirm` returns diff incl. triggered requests
+- [x] Interrupted side-effect job marked `unverified`, never auto-retried
+- [x] Table-driven tests for the rules (positive and negative cases, all three languages)

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { snapshotPage } from "../snapshot.js";
-import { actPage, diffSnapshots, afterActPage } from "../actions.js";
+import { actPage, diffSnapshots, afterActPage, inspectPage } from "../actions.js";
 
 function dom(html, url = "https://shop.test/form") {
   const w = new Window({ url });
@@ -163,6 +163,64 @@ describe("actPage (ticket 04)", () => {
     const s2 = snapshotPage({ preserveIds: true }, w);
     expect(s2.elements.find((e) => e.name === "Second").id).toBe("e1");
     expect(s2.elements.find((e) => e.name === "First").id).toBe("e2");
+  });
+
+  test("inspectPage returns rule Target for element and form (f1)", () => {
+    const w = dom(`<form action="/pay" method="post"><button type="submit">Pay now</button></form>`);
+    const snap = snapshotPage({}, w);
+    expect(snap.forms[0].id).toBe("f1");
+
+    const tBtn = inspectPage({ action: "click", id: "e1" }, w);
+    expect(tBtn.tag).toBe("button");
+    expect(tBtn.type).toBe("submit");
+    expect(tBtn.name).toBe("Pay now");
+    expect(tBtn.form.method).toBe("POST");
+
+    const tForm = inspectPage({ action: "submit", id: "f1" }, w);
+    expect(tForm.tag).toBe("form");
+    expect(tForm.form.method).toBe("POST");
+    expect(tForm.form.action).toBe("https://shop.test/pay");
+
+    expect(inspectPage({ action: "submit", id: "f99" }, w).code).toBe("STALE_REF");
+  });
+
+  test("actPage submit calls requestSubmit on form by f1 or child element", () => {
+    const w = dom(`<form id="fm" action="/go" method="post"><input id="x" /></form>`);
+    snapshotPage({}, w);
+    let submitted = 0;
+    const fm = w.document.getElementById("fm");
+    fm.requestSubmit = () => { submitted++; };
+
+    expect(actPage({ action: "submit", id: "f1" }, w).ok).toBe(true);
+    expect(actPage({ action: "submit", id: "e1" }, w).ok).toBe(true);
+    expect(submitted).toBe(2);
+  });
+
+  test("inspectPage redacts secrets, handles clobbered form.action, formmethod, click-on-link href, and snapGen race guard", () => {
+    const w = dom(`
+      <form id="fm" action="/pay?token=secret123" method="get">
+        <input name="action" value="shadow" />
+        <button id="b" type="submit" formmethod="post" formaction="/charge?jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig">Go</button>
+      </form>
+      <a id="lnk" href="/account/delete?code=abc">X</a>
+    `);
+    snapshotPage({}, w);
+
+    const tBtn = inspectPage({ action: "click", id: "e2" }, w);
+    expect(tBtn.form.method).toBe("POST");
+    expect(tBtn.form.action).toContain("jwt=***");
+    expect(tBtn.form.action).not.toContain("eyJhbGci");
+    expect(tBtn.snapGen).toBeNumber();
+
+    const tForm = inspectPage({ action: "submit", id: "f1" }, w);
+    expect(tForm.form.action).toBe("https://shop.test/pay?token=***");
+
+    const tClickLink = inspectPage({ action: "click", id: "e3" }, w);
+    expect(tClickLink.href).toBe("https://shop.test/account/delete?code=***");
+
+    // Race guard: snapGen mismatch -> STALE_REF
+    const stale = actPage({ action: "click", id: "e2", expectedGen: tBtn.snapGen + 1 }, w);
+    expect(stale.code).toBe("STALE_REF");
   });
 });
 

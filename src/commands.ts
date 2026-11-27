@@ -40,10 +40,12 @@ export function normUrl(raw: string) {
 }
 const FULL: Opt = { type: "boolean", description: "No truncation: whole main text, all elements and links" };
 const SNAP_FLAG: Opt = { type: "boolean", description: "Return the full snapshot instead of a diff" };
+const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effect rules flag this action (otherwise returns a preview)" };
 const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
+const SUBMIT_ARG: Arg = { name: "id", description: "Form id (f1) or element id inside a form (e.g. e1)", required: true };
 
 const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], omitted?}";
-const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; or full snapshot with --snap; STALE_REF (exit 5) on expired id";
+const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; {preview:true, ...} when flagged without --confirm; or full snapshot with --snap; STALE_REF (exit 5)";
 
 export const COMMANDS: Record<string, Cmd> = {
   open: {
@@ -65,20 +67,20 @@ export const COMMANDS: Record<string, Cmd> = {
     run: ({ opts }) => tool("snap", { full: !!opts.full }),
   },
   follow: {
-    description: "Follow a link from the latest snapshot by its id and return what changed",
+    description: "Follow a link from the latest snapshot by its id and return what changed (previews if flagged unless --confirm)",
     args: [EL_ARG],
-    options: { snap: SNAP_FLAG },
+    options: { confirm: CONFIRM, snap: SNAP_FLAG },
     sideEffect: "nav", output: DIFF_OUT,
-    examples: ["robber follow e3", "robber follow e3 --snap"],
-    run: ({ args, opts }) => tool("follow", { id: args[0]!, snap: !!opts.snap }),
+    examples: ["robber follow e3", "robber follow e3 --confirm", "robber follow e3 --snap"],
+    run: ({ args, opts }) => tool("follow", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
   },
   click: {
-    description: "Click an interactive element from the latest snapshot by its id and return what changed",
+    description: "Click an interactive element from the latest snapshot by its id (previews if flagged unless --confirm)",
     args: [EL_ARG],
-    options: { snap: SNAP_FLAG },
+    options: { confirm: CONFIRM, snap: SNAP_FLAG },
     sideEffect: "confirm", output: DIFF_OUT,
-    examples: ["robber click e2", "robber click e2 --snap"],
-    run: ({ args, opts }) => tool("click", { id: args[0]!, snap: !!opts.snap }),
+    examples: ["robber click e2", "robber click e2 --confirm", "robber click e2 --snap"],
+    run: ({ args, opts }) => tool("click", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
   },
   fill: {
     description: "Set an input, textarea, select or contenteditable value by its snapshot id and fire input/change events",
@@ -87,6 +89,14 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "none", output: DIFF_OUT,
     examples: ['robber fill e1 "alice@example.com"', 'robber fill e1 "hello" --snap'],
     run: ({ args, opts }) => tool("fill", { id: args[0]!, text: args[1]!, snap: !!opts.snap }),
+  },
+  submit: {
+    description: "Submit a form by form id (f1) or element id (previews if flagged unless --confirm)",
+    args: [SUBMIT_ARG],
+    options: { confirm: CONFIRM, snap: SNAP_FLAG },
+    sideEffect: "confirm", output: DIFF_OUT,
+    examples: ["robber submit f1", "robber submit f1 --confirm", "robber submit f1 --confirm --snap"],
+    run: ({ args, opts }) => tool("submit", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
   },
   "service start": {
     description: "Start the local service in the background (no-op if already running)",

@@ -10,11 +10,11 @@ export function classify(t: Target): { sideEffect: boolean; reasons: string[] } 
   if (t.action === "fill") return { sideEffect: false, reasons: [] };
   const reasons: string[] = [];
   if (t.action === "upload") reasons.push("upload");
-  const submit = t.action === "submit" || (t.action === "click" && (t.tag === "button" || t.tag === "input") && (t.type === "submit" || (t.tag === "button" && !t.type && !!t.form)));
+  const submit = t.action === "submit" || (t.action === "click" && (t.tag === "button" || t.tag === "input") && (t.type === "submit" || t.type === "image" || (t.tag === "button" && !t.type && !!t.form)));
   const method = (t.form?.method?.trim() || "GET").toUpperCase();
   if (submit && method !== "GET") reasons.push(`form method ${method}`);
   if (t.action === "follow" && /^\s*javascript:/i.test(t.href ?? "")) reasons.push("javascript URL");
-  let href = t.href ?? "";
+  let href = t.href ?? (submit ? t.form?.action ?? "" : "");
   try { const url = new URL(href, "https://example.invalid"); href = decodeURIComponent(url.pathname + url.search); } catch { /* use original */ }
   const name = (t.name ?? "").trim().replace(/\s+/g, " ");
   // Common destination nouns after an ambiguous verb indicate a read-only link.

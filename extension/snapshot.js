@@ -287,6 +287,8 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     }
     win.__robberRefs = refs; // id -> node for the latest snapshot (actions, ticket 04)
     win.__robberNextId = n;
+    win.__robberSnapGen = (win.__robberSnapGen || 0) + 1;
+    win.__robberForms = new Map(forms.map((f, i) => [`f${i + 1}`, f]));
 
     const idOf = new Map([...refs].map(([id, el]) => [el, id]));
     const formsOut = forms.map((f, i) => {

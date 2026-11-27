@@ -25,4 +25,7 @@ test("word forms and link noun phrases", () => {
   expect(classify({ action: "follow", tag: "a", name: "Order details" }).sideEffect).toBe(false);
   expect(classify({ action: "follow", tag: "a", name: "Delete account" }).sideEffect).toBe(true);
   expect(classify({ action: "click", tag: "button", name: "Delete", form: { method: "POST" }, type: "submit" }).reasons).toContain("form method POST");
+  expect(classify({ action: "click", tag: "input", type: "image", form: { method: "POST" } }).sideEffect).toBe(true);
+  expect(classify({ action: "submit", tag: "form", form: { method: "GET", action: "https://shop.test/account/delete" } }).sideEffect).toBe(true);
+  expect(classify({ action: "click", tag: "a", href: "https://shop.test/logout" }).sideEffect).toBe(true);
 });

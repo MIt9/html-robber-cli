@@ -119,10 +119,10 @@ function waitMaybeNav(tabId, settleMs = 300, maxMs = 20000) {
 async function runAction(action, args) {
   const tab = await robberTab();
   const before = await loadSnap(tab.id);
-  const settleMs = action === 'follow' ? 2000 : action === 'fill' ? 150 : 400;
-  const maxMs = action === 'follow' ? 25000 : 15000;
+  const settleMs = action === 'follow' || action === 'submit' ? 2000 : action === 'fill' ? 150 : 400;
+  const maxMs = action === 'follow' || action === 'submit' ? 25000 : 15000;
   const nav = waitMaybeNav(tab.id, settleMs, maxMs);
-  const payload = { action, id: args.id, ...(action === 'fill' && { text: args.text }) };
+  const payload = { action, id: args.id, ...(action === 'fill' && { text: args.text }), ...(args.expectedGen != null && { expectedGen: args.expectedGen }) };
   let r;
   try {
     [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: actPage, args: [payload] });
@@ -182,9 +182,23 @@ const TOOLS = {
     return snapTab(tab.id, full);
   },
   snap: async ({ full }) => snapTab((await robberTab()).id, full),
+  inspect: async (args) => {
+    const tab = await robberTab();
+    let r;
+    try {
+      [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: inspectPage, args: [{ action: args.action, id: args.id }] });
+    } catch (e) {
+      if (!await chrome.tabs.get(tab.id).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+      throw toolError('CANNOT_ACCESS', `cannot inspect this page: ${e?.message ?? e}`);
+    }
+    if (!r || r.result == null) throw toolError('CANNOT_ACCESS', 'the inspect script returned nothing');
+    if (r.result.error) throw toolError(r.result.code || 'CANNOT_ACT', r.result.error);
+    return r.result;
+  },
   follow: async (args) => runAction('follow', args),
   click: async (args) => runAction('click', args),
   fill: async (args) => runAction('fill', args),
+  submit: async (args) => runAction('submit', args),
 };
 
 async function runTool({ id, tool, args }) {

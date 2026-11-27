@@ -76,6 +76,13 @@ VIEWS.open = VIEWS.snap;
 
 const fmtVal = (v: any) => (v === undefined ? "" : typeof v === "boolean" ? (v ? "[x]" : "[ ]") : cut(String(v), 40));
 const fmtDiff = (d: any): string => {
+  if (d?.preview) {
+    return [
+      `Preview (not executed): ${d.summary || `${d.action} ${d.id}`}`,
+      ...(d.reasons?.length ? [`Reasons: ${d.reasons.join(", ")}`] : []),
+      ...(d.hint ? [`Hint: ${d.hint}`] : []),
+    ].join("\n");
+  }
   if (Array.isArray(d?.elements) && Array.isArray(d?.links)) return VIEWS.snap!(d);
   const out: string[] = [
     d.urlChanged ? `${d.urlChanged.from} -> ${d.urlChanged.to}` : d.url || "(no url)",
@@ -99,6 +106,7 @@ const fmtDiff = (d: any): string => {
 VIEWS.follow = fmtDiff;
 VIEWS.click = fmtDiff;
 VIEWS.fill = fmtDiff;
+VIEWS.submit = fmtDiff;
 
 // Only line feeds produced by the renderer are allowed to reach a terminal.
 const terminalSafe = (s: string) => s.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");

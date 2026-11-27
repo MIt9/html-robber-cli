@@ -31,6 +31,7 @@ describe("follow / click / fill + diff (ticket 04)", () => {
       const seen: Array<{ tool: string; args: any }> = [];
       await pairedExt(svc, {
         tools: {
+          inspect: (a) => ({ action: a.action, tag: a.action === "follow" ? "a" : "button", name: "Next" }),
           fill: (a) => { seen.push({ tool: "fill", args: a }); return DIFF_FILL; },
           click: (a) => { seen.push({ tool: "click", args: a }); return { ...DIFF_FILL, changed: [], appeared: [{ id: "e4", role: "button", name: "Done" }] }; },
           follow: (a) => { seen.push({ tool: "follow", args: a }); return { url: "https://shop.test/terms", urlChanged: { from: "https://shop.test/form", to: "https://shop.test/terms" }, appeared: [], disappeared: [], changed: [], validation: [], requests: [] }; },
@@ -67,6 +68,7 @@ describe("follow / click / fill + diff (ticket 04)", () => {
     try {
       await pairedExt(svc, {
         tools: {
+          inspect: () => ({ action: "click", tag: "button", name: "Next" }),
           click: (a) => {
             expect(a.snap).toBe(true);
             return SNAP_1;
@@ -87,6 +89,7 @@ describe("follow / click / fill + diff (ticket 04)", () => {
     try {
       await pairedExt(svc, {
         tools: {
+          inspect: () => { throw Object.assign(new Error("Element e99 is not in the latest snapshot."), { code: "STALE_REF" }); },
           click: () => { throw Object.assign(new Error("Element e99 is not in the latest snapshot."), { code: "STALE_REF" }); },
         },
       });
@@ -104,12 +107,13 @@ describe("follow / click / fill + diff (ticket 04)", () => {
     try {
       await pairedExt(svc, {
         tools: {
+          inspect: () => ({ action: "follow", tag: "a", name: "Next" }),
           follow: () => ({ url: "https://shop.test/next", appeared: [], disappeared: [], changed: [], validation: [], requests: [] }),
         },
       });
       expect((await svc.run("follow", "e3")).code).toBe(0);
       const jobs = (await svc.run("queue", "list")).json.jobs;
-      expect(jobs[0].tool).toBe("follow");
+      expect(jobs.some((j: any) => j.tool === "follow")).toBe(true);
     } finally {
       await svc.stop();
     }

@@ -2,17 +2,38 @@
 // so neither may reference module-level bindings outside its own body.
 function actPage(opts = {}, win = window) {
   try {
+    if (opts.expectedGen != null && win.__robberSnapGen !== opts.expectedGen) {
+      return { error: 'Page snapshot changed since inspect.', code: 'STALE_REF' };
+    }
     const refs = win.__robberRefs;
+    const forms = win.__robberForms;
     const id = String(opts.id ?? '');
-    if (!refs || typeof refs.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
-    const el = refs.get(id);
-    if (!el || !el.isConnected) return { error: el ? `Element ${id} is no longer on the page.` : `Element ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
+    const isFormId = /^f\d+$/.test(id);
+    let el = null;
+    if (opts.action === 'submit' && isFormId) {
+      if (!forms || typeof forms.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+      el = forms.get(id);
+      if (!el || !el.isConnected) return { error: el ? `Form ${id} is no longer on the page.` : `Form ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
+    } else {
+      if (!refs || typeof refs.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+      el = refs.get(id);
+      if (!el || !el.isConnected) return { error: el ? `Element ${id} is no longer on the page.` : `Element ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
+    }
 
     const doc = el.ownerDocument || win.document;
     const tag = (n) => (n.tagName || '').toUpperCase();
     const isDisabled = (n) => Boolean(n.disabled || n.closest?.('fieldset[disabled]') || n.getAttribute?.('aria-disabled') === 'true');
     const perfBefore = win.performance?.getEntriesByType ? win.performance.getEntriesByType('resource').length : 0;
     const urlBefore = win.location?.href ?? '';
+
+    if (opts.action === 'submit') {
+      const form = tag(el) === 'FORM' ? el : (el.form || el.closest?.('form'));
+      if (!form || !form.isConnected) return { error: `Element ${id} is not inside a form.`, code: 'CANNOT_ACT' };
+      const isSubmitter = el !== form && (tag(el) === 'BUTTON' || (tag(el) === 'INPUT' && ['submit', 'image'].includes((el.type || '').toLowerCase())));
+      if (typeof form.requestSubmit === 'function') isSubmitter ? form.requestSubmit(el) : form.requestSubmit();
+      else form.submit();
+      return { ok: true, perfBefore, urlBefore };
+    }
 
     if (opts.action === 'follow') {
       const link = tag(el) === 'A' || tag(el) === 'AREA' ? el : el.closest?.('a[href], area[href]');
@@ -217,4 +238,80 @@ function diffSnapshots(before, after, meta = {}) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots };
+function inspectPage(opts = {}, win = window) {
+  try {
+    const id = String(opts.id ?? '');
+    const action = String(opts.action ?? 'click');
+    const forms = win.__robberForms;
+    const refs = win.__robberRefs;
+    let el = null;
+    if (action === 'submit' && /^f\d+$/.test(id)) {
+      if (!forms || typeof forms.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+      el = forms.get(id);
+    } else {
+      if (!refs || typeof refs.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+      el = refs.get(id);
+    }
+    if (!el || !el.isConnected) return { error: el ? `Element ${id} is no longer on the page.` : `Element ${id} is not in the latest snapshot.`, code: 'STALE_REF' };
+
+    const nat = (proto, name) => {
+      for (let p = proto; p; p = Object.getPrototypeOf(p)) {
+        const d = Object.getOwnPropertyDescriptor(p, name);
+        if (d?.get) return (o) => d.get.call(o);
+        if (typeof d?.value === 'function') return (o, ...a) => d.value.apply(o, a);
+      }
+      return null;
+    };
+    const attr = nat(win.Element?.prototype, 'getAttribute') || ((n, k) => n.getAttribute?.(k));
+    const fAction = nat(win.HTMLFormElement?.prototype, 'action') || ((f) => attr(f, 'action') || '');
+    const fMethod = nat(win.HTMLFormElement?.prototype, 'method') || ((f) => attr(f, 'method') || 'GET');
+
+    const CTRL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+    const clean = (s, max = 200) => String(s ?? '').replace(CTRL, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+    const SECRET_KEY = /token|code|state|session|sid|sig|key|auth|pass|pwd|otp|jwt|secret|ticket|nonce|saml/i;
+    const JWT = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/;
+    const maskParams = (sp) => { let hit = false; for (const [k, v] of [...sp]) if (SECRET_KEY.test(k) || JWT.test(v)) { sp.set(k, '***'); hit = true; } return hit; };
+    const redactUrl = (u) => {
+      let x;
+      try { x = new URL(String(u), win.location?.href || undefined); } catch { return '[invalid URL]'; }
+      if (x.password) x.password = '***';
+      const sp = new URLSearchParams(x.search);
+      if (maskParams(sp)) x.search = sp.toString();
+      const h = x.hash.slice(1);
+      if (JWT.test(h)) x.hash = '***';
+      else if (h.includes('=')) { const hp = new URLSearchParams(h); if (maskParams(hp)) x.hash = hp.toString(); }
+      return clean(x.href, 500);
+    };
+
+    const t = (el.tagName || '').toLowerCase();
+    const formEl = t === 'form' ? el : (el.form || el.closest?.('form'));
+    const type = t === 'input' || t === 'button' ? clean((attr(el, 'type') || el.type || (t === 'button' ? 'submit' : 'text')).toLowerCase(), 20) : undefined;
+    const isSubmitter = t === 'button' || (t === 'input' && (type === 'submit' || type === 'image'));
+    const ovMethod = isSubmitter ? attr(el, 'formmethod') : null;
+    const ovAction = isSubmitter ? attr(el, 'formaction') : null;
+    const fMethodVal = (formEl || ovMethod) ? clean((ovMethod || fMethod(formEl) || 'GET').toUpperCase(), 10) : undefined;
+    const rawFAction = ovAction || (formEl ? (fAction(formEl) || win.location?.href || '') : '');
+    const fActionVal = rawFAction ? redactUrl(rawFAction) : undefined;
+
+    const role = clean(attr(el, 'role') || (t === 'a' ? 'link' : t === 'button' ? 'button' : ''), 40) || undefined;
+    const rawName = attr(el, 'aria-label') || (t === 'input' && ['submit', 'reset', 'button'].includes(type) ? el.value : '') || (t !== 'input' && t !== 'textarea' && t !== 'select' && t !== 'form' ? el.textContent : '') || attr(el, 'alt') || attr(el, 'title') || (t === 'form' ? (attr(el, 'name') || attr(el, 'id') || id) : '') || '';
+    const name = clean(rawName, 120) || undefined;
+    const link = t === 'a' || t === 'area' ? el : el.closest?.('a[href], area[href]');
+    const rawHref = (action === 'follow' || action === 'click') && link ? (link.href || attr(link, 'href') || '') : '';
+    const href = rawHref ? redactUrl(rawHref) : undefined;
+    return {
+      action,
+      tag: t,
+      ...(type && { type }),
+      ...(role && { role }),
+      ...(name && { name }),
+      ...(href && { href }),
+      ...((formEl || ovMethod || ovAction) && { form: { method: fMethodVal, ...(fActionVal && { action: fActionVal }) } }),
+      ...(win.__robberSnapGen != null && { snapGen: win.__robberSnapGen }),
+    };
+  } catch (e) {
+    return { error: String(e?.message ?? e), code: 'CANNOT_ACT' };
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots, inspectPage };

@@ -7,6 +7,7 @@ import { CliError } from "./errors";
 import { compatible, pinnedId } from "./ext";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
 import { FINAL, Queue, view, type Job, type Kind } from "./queue";
+import { classify, type Action, type Target } from "./rules";
 import type { ServerWebSocket } from "bun";
 
 const sleepSync = (ms: number) => Bun.sleepSync(ms);
@@ -49,9 +50,11 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   ping: { kind: "read", timeout: 10_000 },
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
   snap: { kind: "read", timeout: 20_000 },
+  inspect: { kind: "read", timeout: 10_000 },
   follow: { kind: "read", timeout: 60_000 },
   click: { kind: "write", timeout: 30_000 },
   fill: { kind: "read", timeout: 20_000 },
+  submit: { kind: "write", timeout: 60_000 },
   ...(process.env.ROBBER_TEST_TOOLS === "1" && { testWrite: { kind: "write" as Kind, timeout: 10_000 } }),
 };
 const QUEUE_WAIT_MS = Number(process.env.ROBBER_QUEUE_WAIT_MS) > 0 ? Number(process.env.ROBBER_QUEUE_WAIT_MS) : 60_000; // deadline = timeout + this; env only for tests
@@ -282,17 +285,42 @@ export async function startService(cfg: Cfg) {
       // a paired extension reconnects on its own within seconds (service restart, worker wake-up); never paired = no point waiting
       for (const end = Date.now() + EXT_WAIT_MS; secret && !authed() && !stopping && !signal?.aborted && Date.now() < end;) await sleep(100);
       if (!authed()) throw notReady();
-      const job = q.enqueue(p.tool, p.args ?? {}, t.kind, timeoutMs, QUEUE_WAIT_MS);
-      // caller gone (Ctrl-C, killed): a job that has not started must not run for nobody
-      const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
-      signal?.addEventListener("abort", onAbort);
-      if (signal?.aborted) onAbort(); // caller already gone before we got here
-      kick();
-      const r = await waitFor(job.id);
-      signal?.removeEventListener("abort", onAbort);
-      if (r instanceof CliError) throw r;
-      if (r.state === "done") return r.result;
-      throw jobError(r);
+
+      const enqueueAndWait = async (toolName: string, args: Record<string, unknown>, ms: number) => {
+        const kind = TOOLS[toolName]!.kind;
+        const job = q.enqueue(toolName, args, kind, ms, QUEUE_WAIT_MS);
+        // caller gone (Ctrl-C, killed): a job that has not started must not run for nobody
+        const onAbort = () => { const c = q.cancel(job.id, "CANCELLED", "caller went away before the job started"); if (c) notify(c); };
+        signal?.addEventListener("abort", onAbort);
+        if (signal?.aborted) onAbort(); // caller already gone before we got here
+        kick();
+        const r = await waitFor(job.id);
+        signal?.removeEventListener("abort", onAbort);
+        if (r instanceof CliError) throw r;
+        if (r.state === "done") return r.result;
+        throw jobError(r);
+      };
+
+      const rawArgs = (p.args ?? {}) as Record<string, unknown>;
+      const { confirm: confirmed, ...cleanArgs } = rawArgs;
+      let expectedGen: number | undefined;
+      if ((p.tool === "click" || p.tool === "follow" || p.tool === "submit") && !confirmed) {
+        const inspected = (await enqueueAndWait("inspect", { action: p.tool, id: cleanArgs.id }, TOOLS.inspect!.timeout)) as Target & { snapGen?: number };
+        expectedGen = inspected.snapGen;
+        const { snapGen: _sg, ...target } = inspected;
+        const verdict = classify({ ...target, action: p.tool as Action });
+        if (verdict.sideEffect) {
+          const desc = [
+            `Would ${p.tool}`,
+            target.tag,
+            target.name ? JSON.stringify(target.name) : undefined,
+            target.form ? `(${(target.form.method || "GET").toUpperCase()} ${target.form.action || ""})`.trim() : target.href ? `(${target.href})` : undefined,
+          ].filter(Boolean).join(" ");
+          return { preview: true, action: p.tool, id: cleanArgs.id, target, reasons: verdict.reasons, summary: desc, hint: "Re-run with --confirm to execute." };
+        }
+      }
+
+      return enqueueAndWait(p.tool, { ...cleanArgs, ...(expectedGen != null && { expectedGen }) }, timeoutMs);
     },
     queue: (p) => {
       if (p.op === "list") return { jobs: q.list(p.state).map(view), counts: q.counts() };
