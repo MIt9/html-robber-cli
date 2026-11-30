@@ -30,7 +30,9 @@ Checks: `bun test` 468 pass, `bun run typecheck` clean (2026-11-30). CI runs bot
 
 `bin/robber` (compiled 0.4.5) is installed at `~/.local/bin/robber` as of 2026-11-30. Add `~/.local/bin` to `PATH` if your shell does not already include it. Source checkout stays at `~/work/html-robber-cli` and can still be run with `bun src/cli.ts`.
 
-`robber extension install` now asks the connected extension to reload itself (`reloaded:{sent:true}`); manual `Load unpacked` steps are a fallback for first installs and unpaired extensions. The agent usage skill is installed at `.agents/skills/robber-cli-usage/SKILL.md`.
+`robber extension install` now asks the connected extension to reload itself (`reloaded:{sent:true}`); manual `Load unpacked` steps are a fallback for first installs and unpaired extensions. The bundle is validated against the manifest's icon files before install/build so a stale binary cannot disable the extension. The agent usage skill is installed at `.agents/skills/robber-cli-usage/SKILL.md`.
+
+2026-11-30 note: a live self-reload test disabled the extension because that binary predated the magpie icons in the manifest ("Could not load icon 'icons/magpie-16.png'"). Files and bundle are now valid; Chrome still needs one manual Reload on the robber bridge card in `chrome://extensions` to recover, after which `robber doctor` should be green again.
 
 ## Before a release
 
