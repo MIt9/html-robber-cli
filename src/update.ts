@@ -103,8 +103,9 @@ export async function updateCommand(checkOnly: boolean): Promise<unknown> {
     if (entries.length !== 1 || entries[0] !== "robber") fail("release archive must contain only the top-level robber executable");
     const verbose = spawnSync("tar", ["-tvzf", archivePath], { encoding: "utf8", maxBuffer: 1024 * 1024 });
     const fileEntry = verbose.stdout.trim();
-    const sizeMatch = /^(-)\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+/.exec(fileEntry);
-    if (verbose.status !== 0 || !sizeMatch || Number(sizeMatch[2]) > 200 * 1024 * 1024) fail("release archive must contain one bounded regular executable");
+    // BSD tar includes a link count and separate owner/group; GNU tar uses owner/group.
+    const sizeMatch = /^-\S*\s+(?:\d+\s+\S+\s+\S+|\S+\/\S+)\s+(\d+)\s+/.exec(fileEntry);
+    if (verbose.status !== 0 || !sizeMatch || Number(sizeMatch[1]) > 200 * 1024 * 1024) fail("release archive must contain one bounded regular executable");
     const extraction = spawnSync("tar", ["-xzf", archivePath, "-C", dir, "--no-same-owner", "--no-same-permissions"], { encoding: "utf8", maxBuffer: 1024 * 1024 });
     if (extraction.status !== 0) fail("could not extract release archive");
     const target = process.execPath;

@@ -133,6 +133,7 @@ test("compiled update replaces only an isolated install after checksum and versi
     mkdirSync(join(temp, "installed-good"), { recursive: true }); mkdirSync(homeGood);
     copyFileSync(oldBinary, installed); chmodSync(installed, 0o755);
     const success = await runUpdate(installed, homeGood);
+    if (success.exitCode !== 0) throw new Error(`update failed: ${success.stderr.toString()}`);
     expect(success.exitCode).toBe(0);
     expect(JSON.parse(Buffer.from(success.stdout).toString())).toMatchObject({ updated: true, extensionRefreshed: true, restartService: true });
     expect(JSON.parse(Buffer.from(Bun.spawnSync([installed, "--version"], { stdout: "pipe" }).stdout).toString()).version).toBe("0.4.2");
