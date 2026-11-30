@@ -33,6 +33,32 @@ test("update --check compares the local version against a configured release man
   } finally { server.stop(true); }
 });
 
+test("update follows HTTPS redirects (GitHub release assets) and refuses redirects to insecure URLs", async () => {
+  let port: number | undefined = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/redirect") return Response.redirect(`http://127.0.0.1:${port}/latest.json`, 302);
+      if (url.pathname === "/bad-redirect") return Response.redirect("file:///tmp/latest.json", 302);
+      if (url.pathname === "/loop") return Response.redirect(`http://127.0.0.1:${port}/loop`, 302);
+      return Response.json({ version: "0.4.6", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) });
+    },
+  });
+  port = server.port;
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const ok = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: `${base}/redirect` });
+    expect(ok.code).toBe(0);
+    expect(ok.json).toMatchObject({ latestVersion: "0.4.6", updateAvailable: true });
+    for (const [path, message] of [["bad-redirect", "HTTPS"], ["loop", "too many redirects"]] as const) {
+      const r = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: `${base}/${path}` });
+      expect(r.code).toBe(1);
+      expect(r.errJson.error.message).toContain(message);
+    }
+  } finally { server.stop(true); }
+});
+
 test("update rejects malformed or untrusted feed URLs without downloading", async () => {
   const result = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: "file:///tmp/latest.json" });
   expect(result.code).toBe(1);

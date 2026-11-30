@@ -19,10 +19,23 @@ function safeUrl(raw: unknown): URL {
   return url;
 }
 
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+// GitHub release assets redirect to objects.githubusercontent.com. Follow a bounded number of hops,
+// validating each target (HTTPS, no credentials) so a manifest cannot bounce us to a plain HTTP host.
 async function fetchBounded(url: URL, limit: number): Promise<Buffer> {
-  let response: Response;
-  try { response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) }); }
-  catch { return fail("could not fetch update metadata or archive") as never; }
+  let current = url, response!: Response;
+  for (let hop = 0; hop < 5; hop++) {
+    try { response = await fetch(current, { redirect: "manual", signal: AbortSignal.timeout(15_000) }); }
+    catch { return fail("could not fetch update metadata or archive") as never; }
+    if (!REDIRECTS.has(response.status)) break;
+    const location = response.headers.get("location");
+    if (!location) return fail("update server sent a redirect without a location") as never;
+    let next: URL;
+    try { next = new URL(location, current); } catch { return fail("update server sent an invalid redirect") as never; }
+    current = safeUrl(next.href);
+  }
+  if (REDIRECTS.has(response.status)) return fail("too many redirects in update feed") as never;
   if (!response.ok) return fail(`update server returned HTTP ${response.status}`) as never;
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) return fail("update download exceeds the size limit") as never;
