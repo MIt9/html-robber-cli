@@ -40,9 +40,17 @@ export const bundled = (): Files => typeof EXT_BUNDLE_JSON !== "undefined"
   ? Object.fromEntries(Object.entries(JSON.parse(EXT_BUNDLE_JSON) as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64")]))
   : readDir(join(import.meta.dir, "..", "extension"));
 
-export function manifestOf(files: Files): { version: string; key?: string } {
+export function manifestOf(files: Files): { version: string; key?: string; icons?: Record<string, string> } {
   try { const m = JSON.parse(files["manifest.json"]!.toString("utf8")); if (typeof m.version === "string") return m; } catch { /* fall through */ }
   throw new CliError("INTERNAL", "Extension bundle has no valid manifest.json");
+}
+
+// Chrome refuses an unpacked extension whose manifest references missing files. Catch that at build/install
+// time instead of letting a self-reload disable the extension with a "Could not load icon" error.
+export function validateBundle(files: Files) {
+  const m = manifestOf(files);
+  const missing = Object.values(m.icons ?? {}).filter((p) => !files[p]);
+  if (missing.length) throw new CliError("INTERNAL", `Extension bundle is missing icon file(s): ${missing.join(", ")}`, "Rebuild the binary so the current extension files are embedded, then run `robber extension install` again.");
 }
 
 // The only ID /ext accepts. A bundle without `key` pins nothing and the service then accepts no extension (fail closed).
@@ -63,6 +71,7 @@ export function folderState(stateDir: string, files: Files = bundled()) {
 
 // Replace dest via temp dir + rename; a differing existing folder is kept as <dest>.bak (one generation).
 export function installExtension(files: Files, dest: string) {
+  validateBundle(files);
   const version = manifestOf(files).version;
   let cur: Files = {};
   try { cur = readDir(dest); } catch { /* absent */ }

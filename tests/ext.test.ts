@@ -181,6 +181,11 @@ describe("extension install|path", () => {
     } finally { await svc.stop(); }
   });
 
+  test("installExtension refuses a bundle whose manifest icons are missing", () => {
+    const files = { "manifest.json": Buffer.from(JSON.stringify({ version: "0.4.5", icons: { 16: "icons/a.png" } })) };
+    expect(() => installExtension(files, tmpDir())).toThrow(/missing icon file/);
+  });
+
   test("installExtension keeps a changed folder as .bak; folderState detects stale files", () => {
     const state = tmpDir(), dest = join(state, "extension");
     const f = (v: string, body: string) => ({ "manifest.json": Buffer.from(JSON.stringify({ version: v })), "bg.js": Buffer.from(body) });
