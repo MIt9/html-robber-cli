@@ -4,7 +4,7 @@ Updated 2026-11-30. Source version 0.4.5; `bin/robber` built at 0.4.5 and instal
 
 ## Verdict
 
-Close to releasable as a personal tool. Build, release packaging, self-update, CI, install, an installed usage skill and a Git remote are in place. What remains is operator configuration: an HTTPS publish location and a live end-to-end update check.
+Releasable as a personal tool. Build, release packaging, self-update, CI, install, an installed usage skill, a Git remote and a published GitHub release are in place. The HTTPS update feed was verified live. What remains is pushing the last commits and, optionally, release artifacts for other platforms.
 
 ## What works, and how it was verified
 
@@ -16,11 +16,11 @@ Close to releasable as a personal tool. Build, release packaging, self-update, C
 | `table show`, `form inspect`, `verify` | live | 2026-11-28, cPanel FTP page |
 | `net record` / `net show --summary` | works, fragile | captured cPanel traffic once 2026-11-28; fails with "Cannot access a chrome-extension:// URL of different extension" while another debugger or DevTools is attached. A guard now rejects non-HTTPS active-tab attaches with `CANNOT_ACT` instead. |
 | `kit init/docs/package/doctor`, `trace export`, `doctor live`, `capabilities`, `download *` | tests only | not used live yet |
-| `update` | tests only | loopback feed only; needs a real HTTPS feed |
+| `update` | live feed checked | GitHub Releases feed `https://github.com/MIt9/html-robber-cli/releases/download/v0.4.5/latest.json`: `update --check` green 2026-11-30; archive downloads and SHA-256 matches. A real upgrade has not been run because the installed version equals the published version. |
 
 | `extension install` self-reload | live | 2026-11-30: `reloaded:{sent:true}`, `extension ping` and `doctor` green after the reload; icon-bundle validation added after a stale binary once disabled the extension |
 
-Checks: `bun test` 470 pass, `bun run typecheck` clean (2026-11-30). CI runs both on push to `main`, pull requests, and manual dispatch (`.github/workflows/ci.yml`, Bun 1.4.0).
+Checks: `bun test` 471 pass, `bun run typecheck` clean (2026-11-30). CI runs both on push to `main`, pull requests, and manual dispatch (`.github/workflows/ci.yml`, Bun 1.4.0).
 
 ## Known issues and workarounds
 
@@ -45,4 +45,6 @@ Checks: `bun test` 470 pass, `bun run typecheck` clean (2026-11-30). CI runs bot
 - [x] Fix or document the known issues above.
 - [x] Delete stale 0.4.1 artifacts from `dist/`.
 - [x] Add a git remote: `origin https://github.com/MIt9/html-robber-cli.git`.
-- [ ] Pick an HTTPS publish location, run `bun run release <url>`, publish `dist/robber-<version>-<platform>.tar.gz` + `latest.json`, set `ROBBER_UPDATE_MANIFEST_URL`, and verify `robber update --check` against the live feed.
+- [x] HTTPS publish location: GitHub Releases `v0.4.5` (repo made public), `bun run release` artifacts uploaded, `update --check` and archive SHA-256 verified against the live feed.
+- [ ] Push the last commits (`91324ca` and the STATUS update) to `origin/main`.
+- [ ] Optional: build and upload release artifacts for other OS/architectures (only `darwin-arm64` published so far).
