@@ -219,7 +219,6 @@ async function closeRecording(rec, detach = true) {
 // ---- tabs: own "robber" tab group by default; `tab: "active"` attaches to the user's tab without moving it ----
 const GROUP = 'robber';
 const toolError = (code, message) => Object.assign(new Error(message), { code });
-const kitPage = (typeof self !== 'undefined' ? self : globalThis).robberKitPage || {};
 function maskWorkerUrl(u, pattern) {
   try {
     const x = new URL(String(u));
@@ -240,7 +239,21 @@ function hostOk(host, patterns) {
 }
 async function kitInject(tabId, name, args) {
   let r;
-  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: kitPage[name], args: [args] }); }
+  try {
+    // kit.js helpers are shared by the page functions. executeScript serialises a
+    // single function and drops that closure, so inject the whole module first and
+    // call it inside the page instead of passing kitPage[name] as `func`.
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['kit.js'] });
+    [r] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: async (n, a) => {
+        const api = self.robberKitPage;
+        if (!api || typeof api[n] !== 'function') return { error: `kit ${n} unavailable`, code: 'CANNOT_ACCESS' };
+        return await api[n](a);
+      },
+      args: [name, args],
+    });
+  }
   catch (e) {
     if (!await chrome.tabs.get(tabId).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
     throw toolError('CANNOT_ACCESS', `cannot run ${name}: ${e?.message ?? e}`);
@@ -556,7 +569,20 @@ const TOOLS = {
     return { name, bytes: r.result.bytes, data };
   },
   netRecordStart: async ({ filter }) => {
-    const tab = await robberTab();
+    let tab = await robberTab();
+    // An active-tab attach is not in robber's group; Chrome may refuse to attach
+    // the debugger there. When the tab metadata has no HTTPS URL, fall back to
+    // robber's own grouped tab. Never navigate an authenticated URL from a CLI
+    // argument: reuse only tab metadata already read in the browser.
+    if (typeof tab.url !== 'string' || !/^https:\/\//.test(tab.url)) {
+      // A tab attached with --tab active lives outside robber's group and may
+      // be a chrome-extension:// page. Use robber's own grouped tab, if any.
+      const { robber_ownedTabId: ownedId } = await chrome.storage.session.get('robber_ownedTabId');
+      const owned = ownedId != null ? await chrome.tabs.get(ownedId).catch(() => null) : null;
+      const g = owned && owned.groupId !== -1 && await chrome.tabGroups.get(owned.groupId).catch(() => null);
+      if (owned && g?.title === GROUP && /^https:\/\//.test(owned.url || '')) tab = owned;
+      else throw toolError('CANNOT_ACT', 'network recording needs an HTTPS tab; open the page with `robber open <url>` first');
+    }
     if (activeRecordings.has(tab.id)) throw toolError('CANNOT_ACT', 'network recording is already active for this tab');
     const allowed = ['xhr', 'fetch', 'doc'];
     if (filter !== undefined && (!Array.isArray(filter) || !filter.length || filter.some((x) => !allowed.includes(x)) || new Set(filter).size !== filter.length)) {

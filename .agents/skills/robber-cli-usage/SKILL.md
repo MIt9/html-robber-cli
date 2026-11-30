@@ -35,3 +35,9 @@ Use `robber --help --json` or `robber help <command>` when the installed version
 | `UNVERIFIED` | A side effect may have run; inspect its outcome before taking further action. |
 
 The site cache (`robber site show <host>`) contains redacted metadata, not form values or embedded payloads. Use `robber site clear <host>` to remove one host's cache.
+
+## Known limitations
+
+- `snap` reports full `href`s, which may contain session tokens (for example cPanel `cpsess…`). Never copy raw `snap` links into reports or notes; use `session tabs`, `inventory`, and `verify` for anything written down.
+- Links that open a new window (`target=_blank`, such as "Go to cPanel" on Spaceship) are not followed — the new tab never appears to robber. Ask the user to open the link in Chrome, then attach with `robber open <url> --tab active`.
+- Some pages render controls robber does not list (for example the cPanel Manage Shell toggle). If an expected control is missing from `snap`, ask the user to identify it rather than guessing an element id.

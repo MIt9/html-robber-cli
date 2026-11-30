@@ -19,7 +19,7 @@ function setup(overrides = {}, state = {}) {
     create(name, info) { scheduledAlarms.set(name, info); },
     async clear(name) { return scheduledAlarms.delete(name); },
   };
-  const tab = { id: 7, groupId: -1, windowId: 1 };
+  const tab = { id: 7, groupId: -1, windowId: 1, url: 'https://example.test/' };
   const chrome = {
     runtime: { getManifest: () => ({ version: '1.0' }) }, action: { setBadgeText: async () => {} },
     alarms,
