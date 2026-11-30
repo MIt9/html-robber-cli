@@ -4,7 +4,7 @@ Updated 2026-11-30. Source version 0.4.5; `bin/robber` built at 0.4.5 and instal
 
 ## Verdict
 
-Close to releasable as a personal tool. Build, release packaging, self-update, CI, install and an installed usage skill are in place. What remains is operator configuration: a Git remote, an HTTPS publish location, and a live end-to-end update check.
+Close to releasable as a personal tool. Build, release packaging, self-update, CI, install, an installed usage skill and a Git remote are in place. What remains is operator configuration: an HTTPS publish location and a live end-to-end update check.
 
 ## What works, and how it was verified
 
@@ -18,7 +18,9 @@ Close to releasable as a personal tool. Build, release packaging, self-update, C
 | `kit init/docs/package/doctor`, `trace export`, `doctor live`, `capabilities`, `download *` | tests only | not used live yet |
 | `update` | tests only | loopback feed only; needs a real HTTPS feed |
 
-Checks: `bun test` 468 pass, `bun run typecheck` clean (2026-11-30). CI runs both on push to `main`, pull requests, and manual dispatch (`.github/workflows/ci.yml`, Bun 1.4.0).
+| `extension install` self-reload | live | 2026-11-30: `reloaded:{sent:true}`, `extension ping` and `doctor` green after the reload; icon-bundle validation added after a stale binary once disabled the extension |
+
+Checks: `bun test` 470 pass, `bun run typecheck` clean (2026-11-30). CI runs both on push to `main`, pull requests, and manual dispatch (`.github/workflows/ci.yml`, Bun 1.4.0).
 
 ## Known issues and workarounds
 
@@ -32,7 +34,7 @@ Checks: `bun test` 468 pass, `bun run typecheck` clean (2026-11-30). CI runs bot
 
 `robber extension install` now asks the connected extension to reload itself (`reloaded:{sent:true}`); manual `Load unpacked` steps are a fallback for first installs and unpaired extensions. The bundle is validated against the manifest's icon files before install/build so a stale binary cannot disable the extension. The agent usage skill is installed at `.agents/skills/robber-cli-usage/SKILL.md`.
 
-2026-11-30 note: a live self-reload test disabled the extension because that binary predated the magpie icons in the manifest ("Could not load icon 'icons/magpie-16.png'"). Files and bundle are now valid; Chrome still needs one manual Reload on the robber bridge card in `chrome://extensions` to recover, after which `robber doctor` should be green again.
+2026-11-30 note: an early self-reload test disabled the extension because that binary predated the magpie icons in the manifest ("Could not load icon 'icons/magpie-16.png'"). The bundle was rebuilt, the extension restored and re-paired, and self-reload then verified live.
 
 ## Before a release
 
@@ -42,5 +44,5 @@ Checks: `bun test` 468 pass, `bun run typecheck` clean (2026-11-30). CI runs bot
 - [x] Usage skill for agents: `.agents/skills/robber-cli-usage/SKILL.md`, including known limitations.
 - [x] Fix or document the known issues above.
 - [x] Delete stale 0.4.1 artifacts from `dist/`.
-- [ ] Add a git remote; this checkout has none.
+- [x] Add a git remote: `origin https://github.com/MIt9/html-robber-cli.git`.
 - [ ] Pick an HTTPS publish location, run `bun run release <url>`, publish `dist/robber-<version>-<platform>.tar.gz` + `latest.json`, set `ROBBER_UPDATE_MANIFEST_URL`, and verify `robber update --check` against the live feed.
