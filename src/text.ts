@@ -67,7 +67,9 @@ VIEWS["service resume"] = (r) => r.wasHalted ? `Resumed (cleared HALT: ${r.reaso
 VIEWS.doctor = (d) => [...d.checks.flatMap((c: any) => [`${c.ok ? "ok  " : "FAIL"}  ${c.name}: ${c.detail}`, ...(c.ok ? [] : [`      fix: ${c.fix}`])]),
   "", d.ok ? "All checks passed." : "Some checks failed."].join("\n");
 VIEWS["extension install"] = (r) => [`Extension ${r.version} ${r.changed ? "installed" : "unchanged"} at ${r.path}`, `ID: ${r.extensionId}`,
-  ...(r.backup ? [`Previous folder kept at ${r.backup}`] : []), "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");
+  ...(r.backup ? [`Previous folder kept at ${r.backup}`] : []),
+  ...(r.reloaded?.sent ? ["Extension reload requested"] : r.reloaded?.error ? [`Automatic reload unavailable: ${r.reloaded.error}`] : []),
+  "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");
 
 VIEWS["extension pair"] = (r) => [`Pairing code: ${r.code}`, `Valid until ${new Date(r.expiresAt).toLocaleTimeString()} (10 min), single use.${r.paired ? " Pairing again replaces the current secret." : ""}`,
   "", ...r.steps.map((s: string, i: number) => `${i + 1}. ${s}`)].join("\n");

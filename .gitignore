@@ -5,3 +5,8 @@ bin/
 *.log
 *.pem
 .env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx

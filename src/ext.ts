@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { rpc } from "./client";
-import { ensureDir, loadCfg } from "./config";
+import { ensureDir, loadCfg, type Cfg } from "./config";
 import { live } from "./ctl";
 import { CliError, usage } from "./errors";
 
@@ -80,8 +80,15 @@ export function installExtension(files: Files, dest: string) {
 
 const quiet = (cmd: string[], stdin?: Buffer) => { try { return Bun.spawnSync(cmd, { stdin, stdout: "ignore", stderr: "ignore" }).exitCode === 0; } catch { return false; } };
 
-export async function extensionCommand(cmd: "install" | "path" | "reload" | "pair" | "unpair" | "ping", opts: { open?: boolean; timeout?: string } = {}): Promise<unknown> {
-  const cfg = loadCfg(), path = extDir(cfg.dir);
+// Best-effort self-reload. The extension reloads from the files installExtension just wrote.
+// Failures are reported, never thrown: first-time installs and unpaired extensions still get the manual steps.
+async function tryReload(cfg: Cfg): Promise<{ sent: boolean; error?: string }> {
+  try { await rpc("reloadExtension", {}, live(cfg)); return { sent: true }; }
+  catch (e) { return { sent: false, error: e instanceof Error ? e.message : String(e) }; }
+}
+
+export async function extensionCommand(cmd: "install" | "path" | "reload" | "pair" | "unpair" | "ping", opts: { open?: boolean; timeout?: string } = {}, cfg: Cfg = loadCfg()): Promise<unknown> {
+  const path = extDir(cfg.dir);
   if (cmd === "path") { const f = folderState(cfg.dir); return { path, installed: f.installed, upToDate: f.upToDate }; }
   // the running port, even after `config set port`
   if (cmd === "reload") return rpc("reloadExtension", {}, live(cfg));
@@ -102,15 +109,20 @@ export async function extensionCommand(cmd: "install" | "path" | "reload" | "pai
   const files = bundled();
   ensureDir(cfg.dir); // 700: doctor checks it
   const r = installExtension(files, path);
-  const clipboard = quiet(["pbcopy"], Buffer.from(path)); // best effort: paste the path in the file dialog
+  const reloaded = await tryReload(cfg); // harmless when nothing changed; fixes a stale-but-connected extension
+  const clipboard = !reloaded.sent && quiet(["pbcopy"], Buffer.from(path)); // only needed for a manual load
   const opened = !!opts.open && quiet(["open", "-a", "Google Chrome", "chrome://extensions"]);
   return {
-    path, version: r.version, extensionId: pinnedId(files), changed: r.changed, backup: r.backup, clipboard, opened,
-    steps: [
+    path, version: r.version, extensionId: pinnedId(files), changed: r.changed, backup: r.backup, clipboard, opened, reloaded,
+    steps: reloaded.sent ? [
+      "The connected extension was asked to reload from the installed files",
+      "Check: `robber doctor` shows the extension connected",
+    ] : [
       "Open chrome://extensions in Chrome" + (opened ? " (opened for you)" : ""),
       "Turn on Developer mode (switch in the top right)",
       r.changed ? `Click Load unpacked and select ${path}` + (clipboard ? " (path is in your clipboard: Cmd+Shift+G, Cmd+V)" : "") + "; if robber bridge is already listed, click its Reload button instead"
         : `Already loaded from ${path}? Nothing changed. Otherwise click Load unpacked and select it`,
+      ...(reloaded.error ? [`Automatic reload failed: ${reloaded.error}`] : []),
       "Check: `robber doctor` shows the extension connected",
     ],
   };

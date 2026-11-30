@@ -153,6 +153,8 @@ describe("extension install|path", () => {
     const r = await cli(["extension", "install"], env);
     expect(r.code).toBe(0);
     expect(r.json).toMatchObject({ path: join(home, "extension"), extensionId: pinnedId(), version: VERSION, changed: true });
+    expect(r.json.reloaded.sent).toBe(false); // no service running: fall back to manual steps
+    expect(r.json.reloaded.error).toContain("Service is not reachable");
     expect(r.json.steps.join(" ")).toContain("Load unpacked");
     expect(existsSync(join(home, "extension/manifest.json"))).toBe(true);
     expect(existsSync(join(home, "extension/test"))).toBe(false);
@@ -162,6 +164,21 @@ describe("extension install|path", () => {
     expect((await cli(["extension", "path"], env)).json).toEqual({ path: join(home, "extension"), installed: true, upToDate: true });
     const t = await cli(["extension", "install", "--text"], env);
     expect(t.out).toContain("Load unpacked");
+  });
+
+  test("install asks a paired extension to reload itself; no manual steps needed", async () => {
+    const svc = await startSvc(), bin = fakeBin();
+    try {
+      const e = await pairedExt(svc);
+      const r = await cli(["extension", "install"], { ...svc.env, PATH: bin.PATH });
+      expect(r.code).toBe(0);
+      expect(r.json.reloaded).toEqual({ sent: true });
+      await until(() => e.received.some((m) => m.type === "reload"));
+      expect(r.json.steps.join(" ")).toContain("reload from the installed files");
+      expect(r.json.steps.join(" ")).not.toContain("Load unpacked");
+      expect(r.json.clipboard).toBe(false);
+      e.close();
+    } finally { await svc.stop(); }
   });
 
   test("installExtension keeps a changed folder as .bak; folderState detects stale files", () => {

@@ -44,7 +44,7 @@ export async function doctor() {
 
   const f = folderState(cfg.dir);
   add("extension files", f.upToDate, f.installed ? `${f.path}: ${f.version}, bundled ${f.bundledVersion}${f.upToDate ? ", identical" : ", differs"}` : `${f.path} not installed: run \`robber extension install\``,
-    "Run `robber extension install`, then Reload robber bridge in chrome://extensions.");
+    "Run `robber extension install` (it asks the extension to reload itself); if that fails, click Reload on robber bridge in chrome://extensions.");
 
   const chrome = CHROME_APPS.find((p) => existsSync(p));
   add("chrome", !!chrome, chrome ?? "Google Chrome.app not in /Applications or ~/Applications", "Install Google Chrome.");

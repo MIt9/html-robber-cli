@@ -21,7 +21,7 @@ robber extension pair
 robber doctor
 ```
 
-Load the printed extension directory in `chrome://extensions` with Developer mode, paste the one-time pairing code in the robber bridge popup, then run `robber doctor` again.
+Load the printed extension directory in `chrome://extensions` with Developer mode, paste the one-time pairing code in the robber bridge popup, then run `robber doctor` again. Once paired, `robber extension install` copies new files and asks the extension to reload itself; manual load steps are printed only when that automatic reload is not possible.
 
 ## Configure updates
 

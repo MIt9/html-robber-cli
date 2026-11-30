@@ -30,7 +30,7 @@ Checks: `bun test` 468 pass, `bun run typecheck` clean (2026-11-30). CI runs bot
 
 `bin/robber` (compiled 0.4.5) is installed at `~/.local/bin/robber` as of 2026-11-30. Add `~/.local/bin` to `PATH` if your shell does not already include it. Source checkout stays at `~/work/html-robber-cli` and can still be run with `bun src/cli.ts`.
 
-The agent usage skill is installed at `.agents/skills/robber-cli-usage/SKILL.md`.
+`robber extension install` now asks the connected extension to reload itself (`reloaded:{sent:true}`); manual `Load unpacked` steps are a fallback for first installs and unpaired extensions. The agent usage skill is installed at `.agents/skills/robber-cli-usage/SKILL.md`.
 
 ## Before a release
 

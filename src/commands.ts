@@ -282,9 +282,9 @@ export const COMMANDS: Record<string, Cmd> = {
     run: ({ opts }) => updateCommand(!!opts.check),
   },
   "extension install": {
-    description: "Copy the bundled extension to <state dir>/extension and print the Load unpacked steps",
-    options: { open: { type: "boolean", description: "Also open chrome://extensions in Google Chrome" } },
-    sideEffect: "local", output: "{path, version, extensionId, changed, backup, clipboard, opened, steps}",
+    description: "Copy the bundled extension to <state dir>/extension and ask the connected extension to reload itself; falls back to manual Load unpacked steps",
+    options: { open: { type: "boolean", description: "Also open chrome://extensions in Google Chrome when automatic reload is not possible" } },
+    sideEffect: "local", output: "{path, version, extensionId, changed, backup, clipboard, opened, reloaded:{sent,error?}, steps}",
     examples: ["robber extension install", "robber extension install --open"],
     run: ({ opts }) => extensionCommand("install", { open: !!opts.open }),
   },

@@ -56,7 +56,7 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |
 | `doctor` | checks + `fix` per failure; exit 1 on failure | v1 | implemented |
 | `update [--check]` | `ROBBER_UPDATE_MANIFEST_URL` points to publisher HTTPS `latest.json` | current/latest version; verified platform archive update for compiled installs | local | v1 | implemented |
-| `extension install\|path\|reload` | unpacked extension location + load steps; `reload` asks the connected extension to reload | v1 | implemented |
+| `extension install\|path\|reload` | unpacked extension location; `install` copies files and asks the connected extension to reload itself (manual load steps as fallback); `reload` asks the connected extension to reload | v1 | implemented |
 | `extension pair\|unpair` | one-time pairing code (10 min, single use) to paste into the popup / revoke the secret | v1 | implemented |
 | `extension ping` | `{version, tabs}` through the queue (`--timeout ms`) | v1 | implemented |
 | `queue list\|show\|cancel` | jobs (`--state`), one job, cancel a queued job | v1 | implemented |
