@@ -1,8 +1,8 @@
 export type Action = "follow" | "click" | "fill" | "submit" | "upload";
 export type Target = { action: Action; tag: string; type?: string; role?: string; name?: string; href?: string; form?: { method?: string; action?: string } };
 
-const words = "place order|log out|sign out|close account|buy|purchase|pay|checkout|order|subscribe|unsubscribe|delete|remove|destroy|cancel|send|post|publish|submit|confirm|approve|accept|transfer|withdraw|donate|logout|deactivate|купити|придбати|оплатити|сплатити|замовити|оформити|підписатися|відписатися|видалити|прибрати|скасувати|надіслати|відправити|опублікувати|підтвердити|погодитися|переказати|вийти|деактивувати|купить|оплатить|заказать|оформить|подписаться|отписаться|удалить|отменить|отправить|опубликовать|подтвердить|перевести|выйти|деактивировать".split("|");
-const stems = ["видал", "удал", "оплат"];
+const words = "place order|log out|sign out|close account|buy|purchase|pay|checkout|order|subscribe|unsubscribe|delete|remove|destroy|cancel|send|post|publish|submit|confirm|approve|accept|transfer|withdraw|donate|logout|deactivate|apply|купити|придбати|оплатити|сплатити|замовити|оформити|підписатися|відписатися|видалити|прибрати|скасувати|надіслати|відправити|опублікувати|підтвердити|погодитися|переказати|вийти|деактивувати|подати|податися|податись|подайте|подайся|подайтеся|купить|оплатить|заказать|оформить|подписаться|отписаться|удалить|отменить|отправить|опубликовать|подтвердить|перевести|выйти|деактивировать|подать|податься".split("|");
+const stems = ["видал", "удал", "оплат", "відгукн", "откликн"];
 const boundary = "[\\p{L}\\p{N}_]";
 
 /** Classify whether an action can change remote state. */
