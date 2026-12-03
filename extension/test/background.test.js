@@ -615,3 +615,17 @@ test('network idle waits for in-flight requests and a quiet period', async () =>
   const result = await x.tools.wait({ netIdle: true, timeoutMs: 1200 });
   expect(result.elapsedMs).toBeGreaterThanOrEqual(500);
 });
+
+test('a failed tool call is kept for the popup, newest first, five at most', async () => {
+  const local = {};
+  const chrome = {
+    runtime: { getManifest: () => ({ version: '1.0' }) },
+    storage: { local: { get: async (k) => ({ [k]: local[k] }), set: async (v) => Object.assign(local, v) }, session: { get: async () => ({}) } },
+    tabs: { get: async () => null },
+  };
+  const source = readFileSync(new URL('../background.js', import.meta.url), 'utf8').split('chrome.alarms.create(')[0];
+  const api = runInNewContext(source + '\n({ runTool })', { chrome, importScripts() {}, toolQueue: () => ({}), setTimeout, clearTimeout, URL });
+  for (let id = 0; id < 7; id++) expect((await api.runTool({ id, tool: 'snap', args: {} })).code).toBe('NO_TAB');
+  expect(local.robber_problems).toHaveLength(5);
+  expect(local.robber_problems[0]).toMatchObject({ tool: 'snap', code: 'NO_TAB' });
+});

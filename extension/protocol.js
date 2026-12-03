@@ -91,7 +91,7 @@ async function onServerMessage(msg, st) {
       return { consumeCode: true, state: { code: null, secret, trusted: true, authed: true }, set: { robber_secret: secret, robber_auth: 'ok' }, remove: ['robber_pairError'], badge: 'on' };
     }
     case 'resume':
-      return st.trusted ? { remove: ['robber_halted'] } : {};
+      return st.trusted ? { remove: ['robber_halted', 'robber_blocked'] } : {};
     case 'reload':
       return st.trusted ? { reload: true } : {};
     default:

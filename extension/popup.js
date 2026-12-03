@@ -49,5 +49,73 @@ $('pairForm').onsubmit = (e) => {
   $('code').value = '';
   chrome.runtime.sendMessage({ type: 'pair', code }).catch(() => {});
 };
-chrome.storage.onChanged.addListener(refresh);
-refresh();
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text; // textContent: titles and errors hold page text, never render as HTML
+  return e;
+}
+
+// Tabs of every "robber" group, plus the current one when it was attached outside a group (`open --tab active`).
+async function renderTabs() {
+  const { robber_tabId: current } = await chrome.storage.session.get('robber_tabId');
+  const groups = await chrome.tabGroups.query({ title: 'robber' });
+  const tabs = (await Promise.all(groups.map((g) => chrome.tabs.query({ groupId: g.id })))).flat();
+  if (current != null && !tabs.some((t) => t.id === current)) {
+    const t = await chrome.tabs.get(current).catch(() => null);
+    if (t) tabs.push(t);
+  }
+  const items = tabs.map((t) => {
+    const li = el('li', t.id === current ? 'sel' : '');
+    const title = el('span', 'title', t.title || t.url || `tab ${t.id}`);
+    title.title = t.url || '';
+    const focus = focusButton(t.id);
+    const use = el('button', '', 'Use here');
+    use.disabled = t.id === current;
+    use.onclick = async () => {
+      await chrome.storage.session.remove('robber_selectedTab');
+      await chrome.storage.session.set({ robber_tabId: t.id, ...(t.groupId !== -1 && { robber_ownedTabId: t.id }) });
+      await renderTabs();
+    };
+    li.append(title, focus, use);
+    return li;
+  });
+  $('tabs').replaceChildren(...(items.length ? items : [el('li', '', 'No robber tabs yet; `robber open` creates one')]));
+}
+
+async function renderProblems() {
+  const { robber_problems: list = [] } = await chrome.storage.local.get('robber_problems');
+  const items = list.map((p) => el('li', 'err', `${new Date(p.at).toLocaleString()} ${p.tool}: ${p.code ? `${p.code}: ` : ''}${p.message}`));
+  $('problems').replaceChildren(...(items.length ? items : [el('li', '', 'None')]));
+}
+
+function focusButton(tabId) {
+  const b = el('button', '', 'Focus');
+  b.onclick = async () => {
+    const t = await chrome.tabs.update(tabId, { active: true });
+    await chrome.windows.update(t.windowId, { focused: true });
+  };
+  return b;
+}
+
+// Sites stopped by a captcha / login wall: only that site waits, robber keeps working on the others.
+async function renderBlocked() {
+  const { robber_blocked: blocked = {} } = await chrome.storage.local.get('robber_blocked');
+  const items = Object.entries(blocked).map(([host, b]) => {
+    const li = el('li');
+    const title = el('span', 'title', `${host}: ${b.reason}`);
+    title.title = title.textContent;
+    const resume = el('button', '', 'Solved, resume');
+    resume.onclick = () => chrome.runtime.sendMessage({ type: 'resume', host }).catch(() => {});
+    li.append(title, focusButton(b.tabId), resume);
+    return li;
+  });
+  $('blockedRow').hidden = !items.length;
+  $('blocked').replaceChildren(...items);
+}
+
+$('clearProblems').onclick = () => chrome.storage.local.remove('robber_problems');
+
+const refreshAll = () => Promise.all([refresh(), renderBlocked(), renderTabs(), renderProblems()]);
+chrome.storage.onChanged.addListener(refreshAll);
+refreshAll();

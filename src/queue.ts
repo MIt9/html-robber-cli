@@ -9,6 +9,8 @@ export type Job = {
   id: number; tool: string; args: any; kind: Kind; state: State; result?: unknown; code?: string; error?: string;
   timeoutMs: number; deadline: number; attempts: number; createdAt: number; startedAt?: number; finishedAt?: number;
 };
+export type HostHalt = { host: string; reason: string; at: string; jobId: number };
+export const hostOf = (url: unknown) => { try { return new URL(String(url)).host; } catch { return ""; } };
 export const FINAL = new Set<State>(["done", "failed", "cancelled", "unverified"]);
 const KEEP_FINAL = 1000; // ponytail: oldest finished jobs beyond this are pruned
 const MAX_RUNS = 2; // a read-only job interrupted twice is failed, not looped
@@ -124,7 +126,28 @@ export class Queue {
     const v = JSON.stringify({ reason, at: new Date(this.now()).toISOString(), ...(jobId !== undefined && { jobId }) });
     this.db.query("INSERT INTO meta (key, value) VALUES ('halt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(v);
   }
-  clearHalt() { this.db.query("DELETE FROM meta WHERE key='halt'").run(); }
+  clearHalt() { this.db.query("DELETE FROM meta WHERE key IN ('halt','hostHalts')").run(); }
+
+  // A blocker on a known host stops only that host.
+  hostHalts(): HostHalt[] {
+    const r = this.db.query("SELECT value FROM meta WHERE key='hostHalts'").get() as { value: string } | null;
+    try { return r ? JSON.parse(r.value) : []; } catch { return []; }
+  }
+  private saveHostHalts(v: HostHalt[]) {
+    this.db.query("INSERT INTO meta (key, value) VALUES ('hostHalts', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(v));
+  }
+  addHostHalt(host: string, reason: string, jobId: number) {
+    this.saveHostHalts([...this.hostHalts().filter((h) => h.host !== host), { host, reason, at: new Date(this.now()).toISOString(), jobId }]);
+  }
+  clearHostHalt(host: string) { this.saveHostHalts(this.hostHalts().filter((h) => h.host !== host)); }
+  // The blocked job ends (never re-run by itself); queued jobs go on only if they open some other host.
+  haltHostJob(id: number, host: string, reason: string): { job: Job; cancelled: Job[] } {
+    const job = this.end(id, this.get(id)!.kind === "write" ? "unverified" : "failed", { code: "HALT", error: reason });
+    const cancelled = this.list("queued", 1e9)
+      .filter((j) => j.tool !== "open" || hostOf(j.args?.url) === host)
+      .map((j) => this.cancel(j.id, "HALT", `Site ${host} halted: ${reason}`)!);
+    return { job, cancelled };
+  }
 }
 
 // JSON view: ISO timestamps.

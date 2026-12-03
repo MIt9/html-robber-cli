@@ -44,7 +44,7 @@ export async function fakeExt(port: number, o: { version?: string | null; origin
         calls.push(fx.run);
         const { id, tool, args } = fx.run;
         // not awaited: a held tool must not block later messages (like background.js)
-        void (async () => { try { send({ id, result: await tools[tool]!(args) }); } catch (err: any) { send({ id, error: String(err?.message ?? err), ...(err?.code && { code: err.code }) }); } })();
+        void (async () => { try { send({ id, result: await tools[tool]!(args) }); } catch (err: any) { send({ id, error: String(err?.message ?? err), ...(err?.code && { code: err.code }), ...(err?.host && { host: err.host }) }); } })();
       }
     });
   };
@@ -54,7 +54,7 @@ export async function fakeExt(port: number, o: { version?: string | null; origin
     await until(() => received.some((m) => m.type === "hello" || m.type === "reject"));
     await until(() => stored.robber_auth && !["pairing", "proving"].includes(stored.robber_auth));
   }
-  return { ws, received, sent, stored, calls, st, close: () => ws.close() };
+  return { ws, send, received, sent, stored, calls, st, close: () => ws.close() };
 }
 
 // `extension pair` + a fake extension that pastes the code. Returns the extension (st.secret = the paired secret).

@@ -32,7 +32,7 @@ export async function doctor() {
     dm === null ? "Run `robber service start` (creates it with the right modes)." : [`chmod 700 "${cfg.dir}"`, ...loose.map((x) => `chmod 600 "${x.p}"`)].join(" && "));
 
   add("service", !!st.running, st.running ? `running, pid ${st.pid}, port ${st.port}` : st.error ?? "not running", st.hint ?? "Run `robber service start`.");
-  add("halt", !st.halt, st.halt ? `halted: ${st.halt.reason}` : "not halted", "Resolve the blocker in Chrome, then run `robber service resume`.");
+  add("halt", !st.halt, st.halt ? `halted: ${st.halt.reason}` : st.hostHalts?.length ? `working; waiting for you on ${st.hostHalts.map((h: any) => h.host).join(", ")}` : "not halted", "Resolve the blocker in Chrome, then run `robber service resume`.");
 
   add("extension connected", !!st.connected, st.connected ? `id ${st.extensionId ?? "?"}` : `not connected${st.running ? "" : " (service down)"}; expected id ${st.expectedExtensionId ?? "?"}`,
     "Run `robber extension install` and load it in Chrome; check the port in its popup matches `robber service status`.");

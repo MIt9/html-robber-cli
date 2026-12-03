@@ -12,7 +12,7 @@ import { redactJson, redactRecord } from "./redact";
 import { clearSite, enrichSiteEndpoints, enrichSiteSnapshot, siteView } from "./site";
 import { exportTrace } from "./trace";
 import { mac, macOk, NONCE_RE, PairCode } from "./pair";
-import { FINAL, Queue, view, type Job, type Kind } from "./queue";
+import { FINAL, Queue, view, type Job, type Kind, hostOf } from "./queue";
 import { classify, type Action, type Target } from "./rules";
 import type { ServerWebSocket } from "bun";
 
@@ -168,6 +168,11 @@ export async function startService(cfg: Cfg) {
         send(ws, { type: "ready" });
         return kick();
       }
+      case "resume": { // "Solved, resume" in the popup: only the authenticated extension, only one host
+        if (ws !== ext || typeof msg.host !== "string") return;
+        q.clearHostHalt(msg.host);
+        return kick();
+      }
       case "pair": { // one attempt per socket; proof keyed by the code, the code itself is never sent
         if (!d.ok || !d.ne || d.auth === "ok" || d.pairTried) return;
         d.pairTried = true;
@@ -188,7 +193,8 @@ export async function startService(cfg: Cfg) {
         if (!p || p.ws !== ws || !authed()) return;
         pending.delete(msg.id);
         if (msg.error === undefined) p.resolve(msg.result);
-        else p.reject(new CliError(Object.hasOwn(EXT_CODES, msg.code) ? msg.code : "EXTENSION_ERROR", String(msg.error)));
+        else p.reject(new CliError(Object.hasOwn(EXT_CODES, msg.code) ? msg.code : "EXTENSION_ERROR", String(msg.error), undefined,
+          typeof msg.host === "string" && /^[\w.\-:\[\]]{1,255}$/.test(msg.host) ? { host: msg.host } : {}));
       }
     }
   }
@@ -271,11 +277,19 @@ export async function startService(cfg: Cfg) {
         job.tool !== "open" && job.tool !== "snap" && job.tool !== "data" && job.tool !== "netShow");
     } catch (e: any) {
       if (e instanceof CliError && e.code === "HALT") {
-        q.setHalt(e.message, job.id);
-        j = q.haltJob(job.id, e.message);
-        for (const cJob of q.cancelQueuedOnHalt(job.id, `Service halted: ${e.message}`)) notify(cJob);
+        const host = typeof e.extra.host === "string" ? e.extra.host : "";
+        if (host) {
+          q.addHostHalt(host, e.message, job.id);
+          const r = q.haltHostJob(job.id, host, e.message);
+          j = r.job;
+          for (const cJob of r.cancelled) notify(cJob);
+        } else {
+          q.setHalt(e.message, job.id);
+          j = q.haltJob(job.id, e.message);
+          for (const cJob of q.cancelQueuedOnHalt(job.id, `Service halted: ${e.message}`)) notify(cJob);
+        }
         const msg = job.kind === "write" ? `Job ${job.id}: action ran, then hit ${e.message}` : `Job ${job.id}: ${e.message}`;
-        haltErr = new CliError("HALT", msg, HALT_HINT, { jobId: job.id, ...(job.kind === "write" && { unverified: true }) });
+        haltErr = new CliError("HALT", msg, HALT_HINT, { jobId: job.id, ...(host && { host }), ...(job.kind === "write" && { unverified: true }) });
       } else {
         late = e instanceof CliError && e.code === "TIMEOUT";
         j = e instanceof Interrupted ? q.interrupt(job.id, e.message) : q.fail(job.id, e instanceof CliError ? e.code : "EXTENSION_ERROR", String(e?.message ?? e));
@@ -336,10 +350,11 @@ export async function startService(cfg: Cfg) {
         paired: !!secret, authenticated: authed(), auth: !d?.hello ? null : d.auth === "ok" ? "ok" : d.auth === "failed" ? "failed" : "not_paired",
         queue: q.counts(),
         halt: q.getHalt(),
+        hostHalts: q.hostHalts(),
       };
     },
     resume: () => {
-      const prev = q.getHalt();
+      const prev = q.getHalt() ?? q.hostHalts()[0];
       q.clearHalt();
       if (ext) send(ext, { type: "resume" });
       kick();
@@ -371,6 +386,8 @@ export async function startService(cfg: Cfg) {
     siteClear: (p) => clearSite(cfg.dir, p.host),
     traceExport: (p) => exportTrace(cfg.dir, q.list(undefined, 500), typeof p.host === "string" && p.host ? p.host : undefined),
     call: async (p, signal) => {
+      const blocked = p.tool === "open" && q.hostHalts().find((h) => h.host === hostOf((p.args as any)?.url));
+      if (blocked) throw new CliError("HALT", `Site ${blocked.host} is halted: ${blocked.reason}`, HALT_HINT, { halt: blocked, host: blocked.host });
       const halt = q.getHalt();
       if (halt) throw new CliError("HALT", `Service is halted: ${halt.reason}`, HALT_HINT, { halt });
       const t = Object.hasOwn(TOOLS, p.tool) ? TOOLS[p.tool]! : null;

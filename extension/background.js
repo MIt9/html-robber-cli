@@ -341,10 +341,33 @@ const loadSnap = async (tabId) => {
   return s?.[k] ?? null;
 };
 
+// A blocked tab stays as it is for the user to solve: robber lets go of it, so the next `open` uses a new tab.
+async function markBlocked(tabId, reason) {
+  try {
+    const host = new URL((await chrome.tabs.get(tabId)).url).host;
+    const { robber_blocked: blocked = {} } = await chrome.storage.local.get('robber_blocked');
+    await chrome.storage.local.set({ robber_blocked: { ...blocked, [host]: { tabId, reason, at: Date.now() } } });
+    const { robber_ownedTabId: owned } = await chrome.storage.session.get('robber_ownedTabId');
+    if (owned === tabId) await chrome.storage.session.remove('robber_ownedTabId');
+    return host;
+  } catch { return ''; } // unknown host: the service halts everything, as before
+}
+
+async function resumeHost(host) {
+  const { robber_blocked: blocked = {} } = await chrome.storage.local.get('robber_blocked');
+  delete blocked[host];
+  await chrome.storage.local.set({ robber_blocked: blocked });
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resume', host }));
+}
+
 async function checkBlocker(tabId) {
   try {
     const [b] = await chrome.scripting.executeScript({ target: { tabId }, func: detectBlocker });
-    if (b?.result?.kind) throw toolError('HALT', `${b.result.kind}: ${b.result.reason}`);
+    if (b?.result?.kind) {
+      const reason = `${b.result.kind}: ${b.result.reason}`;
+      const host = await markBlocked(tabId, reason);
+      throw Object.assign(toolError('HALT', host ? `${reason} on ${host}` : reason), host && { host });
+    }
   } catch (e) {
     if (e?.code === 'HALT') throw e;
   }
@@ -776,7 +799,19 @@ const TOOLS = {
 
 async function runTool({ id, tool, args }) {
   if (!Object.hasOwn(TOOLS, tool)) return { id, error: `Unknown tool: ${tool}` };
-  try { return { id, result: await TOOLS[tool](args) }; } catch (e) { return { id, error: String(e?.message ?? e), ...(e?.code && { code: e.code }) }; }
+  try { return { id, result: await TOOLS[tool](args) }; } catch (e) {
+    await noteProblem(tool, e);
+    return { id, error: String(e?.message ?? e), ...(e?.code && { code: e.code }), ...(e?.host && { host: e.host }) };
+  }
+}
+
+// Last failures, shown in the popup. Best effort: the popup must never change a tool's result.
+async function noteProblem(tool, e) {
+  try {
+    const { robber_problems: old = [] } = await chrome.storage.local.get('robber_problems');
+    const item = { tool, code: String(e?.code ?? ''), message: String(e?.message ?? e).slice(0, 300), at: Date.now() };
+    await chrome.storage.local.set({ robber_problems: [item, ...old].slice(0, 5) });
+  } catch { /* storage unavailable */ }
 }
 
 // Port is read on every attempt, so a changed robber_port applies on the next (re)connect.
@@ -839,6 +874,7 @@ chrome.runtime.onInstalled.addListener(connect);
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (sender.id !== chrome.runtime.id) return;
   if (msg === 'reconnectNow') reconnect(); // port changed in the popup
+  else if (msg?.type === 'resume' && typeof msg.host === 'string') resumeHost(msg.host);
   else if (msg?.type === 'pair') { // code pasted in the popup: fresh socket, fresh nonces
     pendingCode = normCode(msg.code);
     if (pendingCode) { chrome.storage.local.set({ robber_auth: 'pairing' }); reconnect(); }

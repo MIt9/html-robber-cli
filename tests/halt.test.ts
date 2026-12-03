@@ -106,3 +106,36 @@ describe("HALT + service resume (ticket 06)", () => {
     }
   });
 });
+
+describe("HALT per host", () => {
+  test("a captcha stops only its host; the popup resume reopens it", async () => {
+    const svc = await startSvc();
+    try {
+      const opened: string[] = [];
+      let solved = false;
+      const ext = await pairedExt(svc, {
+        tools: {
+          open: (a: any) => {
+            opened.push(a.url);
+            if (!solved && a.url.includes("blocked.test")) throw Object.assign(new Error("captcha: widget on blocked.test"), { code: "HALT", host: "blocked.test" });
+            return { title: "OK", url: a.url, text: "hi", textLength: 2, elements: [], links: [], forms: [], unsupported: [] };
+          },
+        },
+      });
+      expect((await svc.run("open", "https://blocked.test/a")).code).toBe(3);
+      expect((await svc.run("open", "https://blocked.test/b")).code).toBe(3);
+      expect((await svc.run("open", "https://other.test/")).code).toBe(0);
+      expect(opened).toEqual(["https://blocked.test/a", "https://other.test/"]);
+      const st = (await svc.run("service", "status")).json;
+      expect(st.halt).toBeNull();
+      expect(st.hostHalts.map((h: any) => h.host)).toEqual(["blocked.test"]);
+
+      solved = true;
+      ext.send({ type: "resume", host: "blocked.test" });
+      await new Promise((r) => setTimeout(r, 150));
+      expect((await svc.run("open", "https://blocked.test/a")).code).toBe(0);
+    } finally {
+      await svc.stop();
+    }
+  });
+});

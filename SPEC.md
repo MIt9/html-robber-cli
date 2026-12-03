@@ -141,8 +141,10 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
   `preview: true`.
 - Actions return a **diff**: new url, elements appeared/disappeared, validation messages, network
   requests triggered by the action. `--snap` returns the full snapshot instead.
-- **HALT**: login wall, captcha, checkpoint → extension reports structured error, service persists HALT
-  and refuses all jobs until `robber service resume`.
+- **HALT**: login wall, captcha, checkpoint → extension reports structured error with the host, service
+  persists the halt for that host only (`open` of it is refused, other hosts keep working) until "Solved,
+  resume" in the popup or `robber service resume`. The blocked tab is left for the user; the next `open`
+  takes a new tab. Without a known host everything halts until `robber service resume`.
 - Interrupted side-effect job → `unverified`, never auto-retried.
 
 ## Forms

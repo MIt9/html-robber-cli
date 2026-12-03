@@ -57,6 +57,7 @@ const VIEWS: Record<string, (v: any) => string> = {
          : `connected but rejected: version mismatch, extension v${s.extension ?? "?"} vs service v${s.version} (same major.minor required). Run \`robber extension install\`, then \`robber extension reload\`.`}`,
        ...(s.queue ? [`Queue: ${Object.entries(s.queue).map(([k, n]) => `${n} ${k}`).join(", ") || "empty"}`] : []),
        ...(s.halt ? [`HALTED: ${s.halt.reason} (run \`robber service resume\`)`] : []),
+       ...(s.hostHalts ?? []).map((h: any) => `Waiting for you on ${h.host}: ${h.reason} (solve it, then "Solved, resume" in the popup)`),
        ...(s.extensionInstalled === false ? ["Extension folder not installed: run `robber extension install`."] : []),
        ...(s.portMismatch ? [`Note: config port is ${s.configuredPort}; restart the service to apply it.`] : [])].join("\n")
     : (s.portInUse ? `Service: not running. ${s.error}\nHint: ${s.hint}` : `Service: not running (port ${s.port}). Start it with \`robber service start\`.`)

@@ -1,6 +1,6 @@
 # robber
 
-CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.6**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
+CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.7**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
 
 `robber` is a local service plus a paired Chrome extension. It opens pages in its own tab group, returns compact snapshots with per-snapshot ids (`e1..`, `f1`), maps plain-language intents to elements, records network traffic, and keeps a redacted site map per host. Actions that may change remote state return a preview until you pass `--confirm`.
 
@@ -27,7 +27,7 @@ Output is readable text in a terminal and JSON when piped. Force it with `--json
 
 - Network results are redacted by default: secret headers, cookies, query values, tokens, numeric user ids in paths, and cPanel `cpsess...` sessions. `net show --raw` is for one command only and is never stored.
 - `site show` contains redacted metadata (pages, forms, locators, embedded block names, endpoint facts) — no page values or embedded payloads.
-- A `HALT` result means a login wall, captcha or checkpoint. Resolve it in Chrome, then `robber service resume`. Never retry an `UNVERIFIED` side effect automatically.
+- A `HALT` result means a login wall, captcha or checkpoint. Only that site waits: resolve it in Chrome, then "Solved, resume" in the popup (or `robber service resume`). Never retry an `UNVERIFIED` side effect automatically.
 - `click`, `submit`, `follow`, `form fill` and `upload` preview first when rules flag a side effect; pass `--confirm` only for the action you actually intend.
 
 ## Lifecycle

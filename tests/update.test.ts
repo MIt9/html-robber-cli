@@ -8,7 +8,7 @@ import { cli, ROOT, tmpDir } from "./helpers";
 test("update --check reports that no update feed is configured", async () => {
   const result = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: "" });
   expect(result.code).toBe(0);
-  expect(result.json).toMatchObject({ configured: false, currentVersion: "0.4.6", updateAvailable: false });
+  expect(result.json).toMatchObject({ configured: false, currentVersion: "0.4.7", updateAvailable: false });
 });
 
 test("update without a configured feed fails closed", async () => {
@@ -21,14 +21,14 @@ test("update without a configured feed fails closed", async () => {
 test("update --check compares the local version against a configured release manifest", async () => {
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
-    fetch: () => Response.json({ version: "0.4.7", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) }),
+    fetch: () => Response.json({ version: "0.4.8", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) }),
   });
   try {
     const result = await cli(["update", "--check"], {
       ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: `http://127.0.0.1:${server.port}/latest.json`,
     });
     expect(result.code).toBe(0);
-    expect(result.json).toMatchObject({ configured: true, currentVersion: "0.4.6", latestVersion: "0.4.7", updateAvailable: true });
+    expect(result.json).toMatchObject({ configured: true, currentVersion: "0.4.7", latestVersion: "0.4.8", updateAvailable: true });
     expect(JSON.stringify(result.json)).not.toContain("/robber.tar.gz");
   } finally { server.stop(true); }
 });
@@ -42,7 +42,7 @@ test("update follows HTTPS redirects (GitHub release assets) and refuses redirec
       if (url.pathname === "/redirect") return Response.redirect(`http://127.0.0.1:${port}/latest.json`, 302);
       if (url.pathname === "/bad-redirect") return Response.redirect("file:///tmp/latest.json", 302);
       if (url.pathname === "/loop") return Response.redirect(`http://127.0.0.1:${port}/loop`, 302);
-      return Response.json({ version: "0.4.7", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) });
+      return Response.json({ version: "0.4.8", platform: `${process.platform}-${process.arch}`, archiveUrl: "http://127.0.0.1:1/robber.tar.gz", sha256: "a".repeat(64) });
     },
   });
   port = server.port;
@@ -50,7 +50,7 @@ test("update follows HTTPS redirects (GitHub release assets) and refuses redirec
     const base = `http://127.0.0.1:${port}`;
     const ok = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: `${base}/redirect` });
     expect(ok.code).toBe(0);
-    expect(ok.json).toMatchObject({ latestVersion: "0.4.7", updateAvailable: true });
+    expect(ok.json).toMatchObject({ latestVersion: "0.4.8", updateAvailable: true });
     for (const [path, message] of [["bad-redirect", "HTTPS"], ["loop", "too many redirects"]] as const) {
       const r = await cli(["update", "--check"], { ROBBER_HOME: tmpDir(), ROBBER_UPDATE_MANIFEST_URL: `${base}/${path}` });
       expect(r.code).toBe(1);

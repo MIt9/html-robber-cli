@@ -9,12 +9,20 @@
     input { width: 90px; }
     #code { width: 160px; font-family: ui-monospace, monospace; }
     code { font-size: 11px; word-break: break-all; }
+    ul { list-style: none; margin: 4px 0; padding: 0; }
+    li { display: flex; gap: 4px; align-items: center; margin: 3px 0; }
+    li .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    li.sel .title { font-weight: 600; }
+    #problems li { display: block; font-size: 11px; word-break: break-word; }
   </style>
 </head>
 <body>
   <div class="row"><b>robber bridge</b> <span id="version"></span></div>
   <div class="row" id="status">…</div>
   <div class="row" id="auth"></div>
+  <div class="row" id="blockedRow" hidden><b class="err">Waiting for you</b><ul id="blocked"></ul></div>
+  <div class="row"><b>Tabs</b><ul id="tabs"></ul></div>
+  <div class="row"><b>Problems</b> <button id="clearProblems" type="button">Clear</button><ul id="problems"></ul></div>
   <form id="pairForm" class="row">
     Pairing code: <input id="code" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false"> <button>Pair</button>
   </form>
