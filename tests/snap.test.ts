@@ -29,6 +29,22 @@ const tools = () => {
 const jobs = async (svc: any) => (await svc.run("queue", "list")).json.jobs as any[];
 
 describe("open / snap", () => {
+  test("--only returns the chosen parts, untruncated, filtered by --match and without locators", async () => {
+    const svc = await startSvc();
+    try {
+      const t = tools();
+      await pairedExt(svc, { tools: t.tools });
+      const r = await svc.run("snap", "--only", "text,links,elements", "--match", "sign in");
+      expect(r.json).toEqual({ title: "Shop", url: SNAP.url, textLength: 12, text: "Welcome back", links: [], elements: [{ id: "e3", role: "button", name: "Sign in", type: "submit" }] });
+      expect(t.seen.at(-1)).toEqual(["snap", { full: true }]);
+      expect(renderText("snap", r.json)).toContain("Welcome back");
+      expect((await svc.run("snap", "--only", "cookies")).code).not.toBe(0);
+      expect((await svc.run("snap", "--match", "x")).code).not.toBe(0);
+    } finally {
+      await svc.stop();
+    }
+  });
+
   test("snap exposes embedded block names and data reads only from the current robber tab", async () => {
     const svc = await startSvc();
     try {

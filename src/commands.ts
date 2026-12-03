@@ -47,6 +47,29 @@ export function normUrl(raw: string) {
 }
 const FULL: Opt = { type: "boolean", description: "No truncation: whole main text, all elements and links" };
 const SNAP_FLAG: Opt = { type: "boolean", description: "Return the full snapshot instead of a diff" };
+const PARTS = ["text", "links", "elements", "forms"];
+const ONLY: Opt = { type: "string", description: "Comma-separated parts to return, untruncated and without locators: text,links,elements,forms" };
+const MATCH: Opt = { type: "string", description: "With --only: keep links/elements whose text, name or href matches this case-insensitive regex" };
+
+// `open` / `snap`: --only trims the full snapshot on the CLI side, so agents do not pay for locators and unused parts.
+async function pageView(name: string, args: object, opts: Record<string, unknown>) {
+  if (opts.only === undefined) {
+    if (opts.match !== undefined) usage("--match needs --only");
+    return tool(name, { ...args, full: !!opts.full });
+  }
+  const only = String(opts.only).split(",").map((v) => v.trim()).filter(Boolean);
+  if (!only.length || only.some((v) => !PARTS.includes(v))) usage(`--only takes a comma-separated list of ${PARTS.join(",")}`);
+  let re: RegExp | undefined;
+  try { if (opts.match !== undefined) re = new RegExp(String(opts.match), "i"); } catch { usage("--match is not a valid regular expression"); }
+  const s: any = await tool(name, { ...args, full: true });
+  const out: Record<string, unknown> = { title: s.title, url: s.url, textLength: s.textLength };
+  for (const part of only) {
+    out[part] = part === "links" || part === "elements"
+      ? s[part].filter((e: any) => !re || re.test(`${e.text ?? e.name ?? ""} ${e.href ?? ""}`)).map(({ locators, ...e }: any) => e)
+      : s[part];
+  }
+  return out;
+}
 const PROFILE_OPT: Opt = { type: "string", description: "Site profile JSON (default: built-in cPanel profile)" };
 const profileOf = (opts: Record<string, unknown>) => loadProfile(typeof opts.profile === "string" ? opts.profile : undefined);
 const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effect rules flag this action (otherwise returns a preview)" };
@@ -62,18 +85,18 @@ export const COMMANDS: Record<string, Cmd> = {
     args: [{ name: "url", description: "http(s) url; a bare host/path gets https://", required: true }],
     options: {
       tab: { type: "string", description: "`active`: attach to the current tab without navigating it; the URL argument is ignored", values: ["active"] },
-      full: FULL,
+      full: FULL, only: ONLY, match: MATCH,
     },
-    sideEffect: "nav", output: `${SNAP_OUT}; NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
-    examples: ["robber open https://example.com", "robber open example.com/login --tab active"],
-    run: ({ args, opts }) => tool("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group", full: !!opts.full }),
+    sideEffect: "nav", output: `${SNAP_OUT}; with --only: {title, url, textLength} plus the chosen parts; NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
+    examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply"],
+    run: ({ args, opts }) => pageView("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group" }, opts),
   },
   snap: {
     description: "Compact snapshot of robber's current tab (last opened or attached); ids e1.. are valid until the next snapshot",
-    options: { full: FULL },
-    sideEffect: "none", output: `${SNAP_OUT}; NO_TAB when the tab was closed or nothing was opened yet`,
-    examples: ["robber snap", "robber snap --full"],
-    run: ({ opts }) => tool("snap", { full: !!opts.full }),
+    options: { full: FULL, only: ONLY, match: MATCH },
+    sideEffect: "none", output: `${SNAP_OUT}; with --only: {title, url, textLength} plus the chosen parts; NO_TAB when the tab was closed or nothing was opened yet`,
+    examples: ["robber snap", "robber snap --full", "robber snap --only text"],
+    run: ({ opts }) => pageView("snap", {}, opts),
   },
   data: {
     description: "List or return JSON data embedded in robber's current page",

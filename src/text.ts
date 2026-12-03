@@ -95,7 +95,7 @@ const cut = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1) + "…" 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const LINKS_SHOWN = 20;
 // Snapshot on a terminal: header, counts, short text, then one line per element / form / link (links capped).
-VIEWS.snap = (s) => [
+VIEWS.snap = (s) => !(s.elements && s.links && s.forms && s.unsupported) ? lines(s).join("\n") : [ // --only: partial snapshot
   s.title || "(no title)", s.url,
   [plural(s.elements.length, "element"), plural(s.links.length, "link"), plural(s.forms.length, "form"), `text ${s.textLength} chars${s.truncated ? " (truncated, --full for all)" : ""}`].join(" · ")
     + (s.omitted ? ` · not shown: ${[s.omitted.elements && plural(s.omitted.elements, "element"), s.omitted.links && plural(s.omitted.links, "link")].filter(Boolean).join(", ")} (--full)` : ""),

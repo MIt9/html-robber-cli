@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "robber bridge",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArMFV32BizAhkg1M+qpqxijY1Ggn1pQOHkA5RAJKXUGEhLuUsjYDf+k3+Lo3yix2KBXhu9+lJmFH9hG1MtULTLHriqFqkXtkI7Caoa1Z9XsijKdbopO/A9EUXUUVpd1+sStJCeqpRivrWWmNVu/+BPh0pdUaYm2YGhEwRuMY98NQZwX+DDoIamVkOlVgD8T08oG2szHORRPBILats3zD0o5UKVaSUfa65m/5AHH0yGuimT1FZryI1jokntkcC7q6hMIh9h8ESzfaZAA0IbdAGQQ/HNzrNFg/SV9PGaRnUOa2lZTTJu7lSHxQbVIDYPa2f+8VIz7h8DSGItiZuneboxQIDAQAB",
   "description": "Lets the local robber CLI service read and act on pages in this Chrome session.",
   "permissions": ["storage", "alarms", "scripting", "tabGroups", "debugger", "webRequest"],
