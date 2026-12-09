@@ -12,7 +12,7 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
-| `open <url>` | `--tab active`, `--full` (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | verified |
+| `open <url>` | `--tab active`, `--full`, `--only`/`--match`, `--text-out <file>` (with `--only text`: page text to a markdown file, stdout gets `{title,url,textLength,path}`) (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | verified |
 | `snap` | `--full` (no truncation) | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | verified |
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | implemented |
 | `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | verified |

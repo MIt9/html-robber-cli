@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { statSync, writeFileSync } from "node:fs";
-import { basename, resolve as resolvePath } from "node:path";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, resolve as resolvePath } from "node:path";
 import { rpc } from "./client";
 import { configCommand, loadCfg } from "./config";
 import { live, serviceCommand } from "./ctl";
@@ -54,11 +54,13 @@ const MATCH: Opt = { type: "string", description: "With --only: keep links/eleme
 // `open` / `snap`: --only trims the full snapshot on the CLI side, so agents do not pay for locators and unused parts.
 async function pageView(name: string, args: object, opts: Record<string, unknown>) {
   if (opts.only === undefined) {
+    if (opts["text-out"] !== undefined) usage("--text-out needs --only text");
     if (opts.match !== undefined) usage("--match needs --only");
     return tool(name, { ...args, full: !!opts.full });
   }
   const only = String(opts.only).split(",").map((v) => v.trim()).filter(Boolean);
   if (!only.length || only.some((v) => !PARTS.includes(v))) usage(`--only takes a comma-separated list of ${PARTS.join(",")}`);
+  if (opts["text-out"] !== undefined && !only.includes("text")) usage("--text-out needs --only to include text");
   let re: RegExp | undefined;
   try { if (opts.match !== undefined) re = new RegExp(String(opts.match), "i"); } catch { usage("--match is not a valid regular expression"); }
   const s: any = await tool(name, { ...args, full: true });
@@ -68,8 +70,16 @@ async function pageView(name: string, args: object, opts: Record<string, unknown
       ? s[part].filter((e: any) => !re || re.test(`${e.text ?? e.name ?? ""} ${e.href ?? ""}`)).map(({ locators, ...e }: any) => e)
       : s[part];
   }
+  if (opts["text-out"] !== undefined) {
+    const path = resolvePath(String(opts["text-out"]));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `# ${s.title}\n\nURL: ${s.url}\n\n${s.text}\n`);
+    delete out.text;
+    out.path = path;
+  }
   return out;
 }
+const TEXT_OUT: Opt = { type: "string", description: "With --only text: write `# title`, `URL: url` and the page text to this markdown file (parent dir is created, file overwritten); stdout then carries {title, url, textLength, path} instead of the text" };
 const PROFILE_OPT: Opt = { type: "string", description: "Site profile JSON (default: built-in cPanel profile)" };
 const profileOf = (opts: Record<string, unknown>) => loadProfile(typeof opts.profile === "string" ? opts.profile : undefined);
 const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effect rules flag this action (otherwise returns a preview)" };
@@ -85,10 +95,10 @@ export const COMMANDS: Record<string, Cmd> = {
     args: [{ name: "url", description: "http(s) url; a bare host/path gets https://", required: true }],
     options: {
       tab: { type: "string", description: "`active`: attach to the current tab without navigating it; the URL argument is ignored", values: ["active"] },
-      full: FULL, only: ONLY, match: MATCH,
+      full: FULL, only: ONLY, match: MATCH, "text-out": TEXT_OUT,
     },
-    sideEffect: "nav", output: `${SNAP_OUT}; with --only: {title, url, textLength} plus the chosen parts; NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
-    examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply"],
+    sideEffect: "nav", output: `${SNAP_OUT}; with --only: {title, url, textLength} plus the chosen parts (with --text-out: text goes to the file, {path} added); NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
+    examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply", "robber open example.com/job --only text --text-out out/job.md"],
     run: ({ args, opts }) => pageView("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group" }, opts),
   },
   snap: {

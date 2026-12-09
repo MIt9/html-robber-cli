@@ -45,6 +45,20 @@ describe("open / snap", () => {
     }
   });
 
+  test("open --text-out writes title, url and text to a file and keeps the text out of stdout", async () => {
+    const svc = await startSvc();
+    try {
+      await pairedExt(svc, { tools: tools().tools });
+      const file = join(tmpDir(), "nested", "page.md");
+      const r = await svc.run("open", "shop.test/login", "--only", "text,links", "--text-out", file);
+      expect(r.code).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe("# Shop\n\nURL: https://shop.test/login\n\nWelcome back\n");
+      expect(r.json).toEqual({ title: "Shop", url: SNAP.url, textLength: 12, links: SNAP.links.map(({ locators, ...l }) => l), path: file });
+      expect((await svc.run("open", "shop.test/login", "--text-out", file)).code).toBe(2);
+      expect((await svc.run("open", "shop.test/login", "--only", "links", "--text-out", file)).code).toBe(2);
+    } finally { await svc.stop(); }
+  });
+
   test("snap exposes embedded block names and data reads only from the current robber tab", async () => {
     const svc = await startSvc();
     try {
