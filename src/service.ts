@@ -63,6 +63,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   verify: { kind: "read", timeout: 20_000 },
   downloadList: { kind: "read", timeout: 20_000 },
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
+  focus: { kind: "read", timeout: 10_000 }, // raises robber's tab and its window; no remote state change
   snap: { kind: "read", timeout: 20_000 },
   data: { kind: "read", timeout: 20_000 },
   shot: { kind: "read", timeout: 20_000 }, // activates robber's tab for the capture, then restores the active one; the PNG is never stored in the queue

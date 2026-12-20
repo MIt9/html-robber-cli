@@ -165,12 +165,19 @@ export const COMMANDS: Record<string, Cmd> = {
     description: "Open a page in robber's tab group, or attach to the active tab, and return its compact snapshot",
     args: [{ name: "url", description: "http(s) url; a bare host/path gets https://", required: true }],
     options: {
+      focus: { type: "boolean", description: "After load, bring the tab to the front and focus its window. WARNING: brings Chrome to the front over other apps. web.telegram.org only gets its tab activated automatically, without window focus" },
       tab: { type: "string", description: "`active`: attach to the current tab without navigating it; the URL argument is ignored", values: ["active"] },
       full: FULL, only: ONLY, match: MATCH, "text-out": TEXT_OUT, brief: BRIEF, grep: GREP, overlays: OVERLAYS, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT,
     },
     sideEffect: "nav", output: `${SNAP_OUT}; with --brief: {title, url, textLength, forms, elements:[{id, role, name, type?}], overlaysOmitted?, textLines?}; with --only: {title, url, textLength} plus the chosen parts (text windowed by --text-from/--text-limit: {text, textFrom, textEnd, nextTextFrom?}) (with --text-out: text goes to the file, {path} added); NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
     examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply", "robber open example.com/job --only text --text-out out/job.md", "robber open example.com --brief --grep login", "robber open example.com/long --text-from 2000 --text-limit 8000"],
-    run: ({ args, opts }) => pageView("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group" }, opts),
+    run: ({ args, opts }) => pageView("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group", ...(opts.focus ? { focus: true } : {}) }, opts),
+  },
+  focus: {
+    description: "Bring robber's current tab to the front and focus its window (for sites that render only while visible, e.g. web.telegram.org); changes which tab you see. WARNING: brings Chrome to the front over other apps; open on web.telegram.org only activates the tab automatically",
+    sideEffect: "local", output: "{focused:true, tabId, url}; NO_TAB when the tab was closed or nothing was opened yet",
+    examples: ["robber focus", "robber open https://web.telegram.org/k/ --focus --brief"],
+    run: () => tool("focus", {}),
   },
   snap: {
     description: "Compact snapshot of robber's current tab (last opened or attached); ids e1.. are valid until the next snapshot",

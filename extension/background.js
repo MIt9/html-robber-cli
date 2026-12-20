@@ -270,6 +270,21 @@ async function robberTab() {
   return tab;
 }
 
+// Raise a tab: make it the active one in its window and focus that window (some SPAs, e.g. Telegram Web K, render only while visible).
+// With windowToo=false only the tab is activated (no OS-level focus steal); explicit focus passes true.
+async function focusTab(id, windowToo = true) {
+  try {
+    const tab = await chrome.tabs.get(id);
+    await chrome.tabs.update(id, { active: true });
+    if (windowToo) await chrome.windows.update(tab.windowId, { focused: true });
+    return { focused: true, tabId: id, url: tab.url };
+  } catch (e) {
+    if (!await chrome.tabs.get(id).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+    throw e;
+  }
+}
+const NEEDS_FOCUS = /^https?:\/\/web\.telegram\.org(\/|$)/i; // anchored: not web.telegram.org.evil.com
+
 // Reuse robber's tab while it sits in the robber group (never a tab attached with --tab active); else a new background
 // tab in the focused window, grouped into that window's robber group.
 async function groupTab() {
@@ -569,7 +584,7 @@ async function runAction(action, args) {
 
 const TOOLS = {
   ping: async () => ({ version: VERSION, tabs: (await chrome.tabs.query({})).length }),
-  open: async ({ url, tab: mode, full }) => {
+  open: async ({ url, tab: mode, full, focus }) => {
     if (!/^https?:\/\/[^/]/i.test(String(url ?? ''))) throw toolError('BAD_URL', 'only http(s) urls'); // the CLI checks too
     let tab;
     if (mode === 'active') {
@@ -586,9 +601,14 @@ const TOOLS = {
       throw e;
     }
     if (await wait.promise) throw toolError('NO_TAB', 'the robber tab was closed');
+    // best effort. --focus raises the window too; hosts that render only while visible (Telegram, judged by the final url) only get the tab activated, never OS focus.
+    const finalUrl = (await chrome.tabs.get(tab.id).catch(() => null))?.url ?? url;
+    if (focus) await focusTab(tab.id).catch(() => {});
+    else if (NEEDS_FOCUS.test(finalUrl)) await focusTab(tab.id, false).catch(() => {});
     await new Promise((r) => setTimeout(r, 500)); // let SPAs render
     return snapTab(tab.id, full);
   },
+  focus: async () => focusTab((await robberTab()).id),
   snap: async ({ full }) => snapTab((await robberTab()).id, full),
   data: async ({ name }) => {
     const tab = await robberTab();

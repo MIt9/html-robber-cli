@@ -659,3 +659,58 @@ test('shot reports CANNOT_ACCESS and still detaches when capture fails', async (
   await expect(x.tools.shot()).rejects.toMatchObject({ code: 'CANNOT_ACCESS' });
   expect(calls).toEqual([['detach', 7]]);
 });
+
+test('focus activates the robber tab and focuses its window', async () => {
+  const calls = [];
+  const x = setup({ get: async () => ({ id: 7, windowId: 4, url: 'https://web.telegram.org/k/' }), update: async (...a) => calls.push(['tab', ...a]) }, { robber_tabId: 7 });
+  x.chrome.windows = { update: async (...a) => calls.push(['win', ...a]) };
+  expect(await x.tools.focus()).toEqual({ focused: true, tabId: 7, url: 'https://web.telegram.org/k/' });
+  expect(calls).toEqual([['tab', 7, { active: true }], ['win', 4, { focused: true }]]);
+});
+
+function focusSetup(url, { throwOn } = {}) {
+  const calls = [];
+  const x = setup({ get: async () => ({ id: 7, groupId: -1, windowId: 4, url }), update: async (id, p) => { calls.push(['tab', id, p]); if (throwOn === 'tab' && p.active) throw new Error('boom'); } });
+  x.chrome.windows = { update: async (...a) => { calls.push(['win', ...a]); if (throwOn === 'win') throw new Error('boom'); } };
+  x.chrome.tabs.onUpdated = { addListener: (fn) => setTimeout(() => { fn(7, { status: 'loading' }); fn(7, { status: 'complete' }); }, 0), removeListener() {} };
+  return { x, calls };
+}
+
+test('open on web.telegram.org only activates the tab, never focuses the window, and returns the snapshot', async () => {
+  const { x, calls } = focusSetup('https://web.telegram.org/k/');
+  expect(await x.tools.open({ url: 'https://web.telegram.org/k/' })).toEqual({ title: 'existing', embedded: [] });
+  expect(calls).toContainEqual(['tab', 7, { active: true }]);
+  expect(calls.some((c) => c[0] === 'win')).toBe(false);
+});
+
+test('open does not activate lookalike hosts', async () => {
+  const { x, calls } = focusSetup('https://web.telegram.org.evil.com/');
+  await x.tools.open({ url: 'https://web.telegram.org.evil.com/' });
+  expect(calls.some((c) => c[1] === 7 && c[2]?.active)).toBe(false);
+});
+
+for (const throwOn of ['tab', 'win']) {
+  test(`open succeeds when ${throwOn} focus throws`, async () => {
+    const { x } = focusSetup('https://web.telegram.org/k/', { throwOn });
+    expect(await x.tools.open({ url: 'https://web.telegram.org/k/', focus: true })).toEqual({ title: 'existing', embedded: [] });
+  });
+}
+
+test('explicit open --focus calls both tabs.update and windows.update', async () => {
+  const { x, calls } = focusSetup('https://example.test/');
+  await x.tools.open({ url: 'https://example.test/', focus: true });
+  expect(calls).toContainEqual(['tab', 7, { active: true }]);
+  expect(calls).toContainEqual(['win', 4, { focused: true }]);
+});
+
+test('focus returns NO_TAB when the tab closes before the update', async () => {
+  let closed = false;
+  const x = setup({ get: async () => { if (closed) throw new Error('closed'); return { id: 7, windowId: 4 }; }, update: async () => { closed = true; throw new Error('No tab with id: 7'); } }, { robber_tabId: 7 });
+  x.chrome.windows = { update: async () => {} };
+  await expect(x.tools.focus()).rejects.toMatchObject({ code: 'NO_TAB' });
+});
+
+test('focus without a robber tab is NO_TAB', async () => {
+  const x = setup();
+  await expect(x.tools.focus()).rejects.toMatchObject({ code: 'NO_TAB' });
+});
