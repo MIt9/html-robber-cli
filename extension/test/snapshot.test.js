@@ -665,3 +665,17 @@ test("fixture: GitHub login (custom elements, hidden tokens, password)", async (
   expect(login.hidden).toContain("authenticity_token");
   expect(s.elements.find((e) => e.type === "password")).toBeTruthy();
 });
+
+test("elements inside dialogs and fixed high z-index boxes are marked overlay; fixed site header is not; nothing is dropped", async () => {
+  const w = await page(`<header style="position:fixed;z-index:999"><a href="/home">Home</a></header><main><button>Buy</button></main>
+    <div role="dialog"><button>Close dialog</button></div>
+    <div style="position:fixed;z-index:100"><button>Accept cookies</button></div>
+    <div style="position:fixed"><button>No z-index</button></div>`);
+  const s = snapshotPage({}, w);
+  const ov = (n) => s.elements.find((e) => e.name === n)?.overlay;
+  expect(ov("Close dialog")).toBe(true);
+  expect(ov("Accept cookies")).toBe(true);
+  expect(ov("Buy")).toBeUndefined();
+  expect(ov("No z-index")).toBeUndefined();
+  expect(s.links[0].overlay).toBeUndefined();
+});

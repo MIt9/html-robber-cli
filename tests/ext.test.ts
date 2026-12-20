@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { extensionId, folderState, installExtension, pinnedId } from "../src/ext";
+import { COMMANDS } from "../src/commands";
 import pkg from "../package.json";
 import { cli, fakeExt, freePort, pairedExt, ROOT, sleep, startSvc, tmpDir, until, VERSION } from "./helpers";
 
@@ -229,6 +230,34 @@ describe("doctor", () => {
       expect(r2.json.checks.find((c: any) => c.name === "versions")).toMatchObject({ ok: false });
       bad.close();
     } finally { await svc.stop(); }
+  });
+
+  test("service start waits for a paired extension to reconnect and reports connected; --wait 0 does not wait", async () => {
+    const svc = await startSvc();
+    try {
+      const e = await pairedExt(svc);
+      const secret = e.st.secret as string;
+      e.close();
+      await svc.run("service", "stop");
+      const late = (async () => { await sleep(700); return fakeExt(svc.port, { secret }); })();
+      const r = await cli(["service", "start", "--wait", "6000"], svc.env);
+      expect(r.code).toBe(0);
+      expect(r.json.connected).toBe(true);
+      expect(r.json.waitedMs).toBeGreaterThanOrEqual(400);
+      (await late).close();
+      await svc.run("service", "stop");
+      const none = await cli(["service", "start", "--wait", "0"], svc.env);
+      expect(none.json.connected).toBe(false);
+      expect(none.json.waitedMs).toBeUndefined();
+      expect((await cli(["service", "start", "--wait", "x"], svc.env)).code).toBe(2);
+    } finally { await svc.stop(); }
+  });
+
+  test("doctor hints name only commands that exist", async () => {
+    const r = await cli(["doctor"], { ROBBER_HOME: join(tmpDir(), "none"), ROBBER_PORT: String(await freePort()) });
+    const fixes = r.json.checks.map((c: any) => c.fix).join("\n");
+    expect(fixes).not.toContain("extension connected");
+    for (const m of fixes.matchAll(/`robber ((?:extension|service|config) [a-z]+)/g)) expect(Object.hasOwn(COMMANDS, m[1]!), m[1]).toBe(true);
   });
 
   test("state dir with loose mode fails with a chmod fix", async () => {

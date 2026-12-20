@@ -95,7 +95,7 @@ export async function startSvc(extra: Record<string, string> = {}) {
   let last = "";
   for (let i = 0; i < 3; i++) {
     const dir = tmpDir(), port = await freePort();
-    const env = { ROBBER_HOME: dir, ROBBER_PORT: String(port), ROBBER_EXT_WAIT_MS: "0", ...extra }; // no 10 s wait for an extension that never comes
+    const env = { ROBBER_HOME: dir, ROBBER_PORT: String(port), ROBBER_EXT_WAIT_MS: "0", ROBBER_START_WAIT_MS: "0", ...extra }; // no 10 s wait for an extension that never comes
     const run = (...a: string[]) => cli(a, env);
     const r = await run("service", "start");
     if (r.code === 0) return { dir, port, env, run, stop: async () => { await run("service", "stop"); rmSync(dir, { recursive: true, force: true }); } };

@@ -12,9 +12,9 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
-| `open <url>` | `--tab active`, `--full`, `--only`/`--match`, `--text-out <file>` (with `--only text`: page text to a markdown file, stdout gets `{title,url,textLength,path}`) (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | verified |
-| `snap` | `--full` (no truncation) | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | verified |
-| `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `confident` flag; below threshold → top-10 candidates | none | v1 | implemented |
+| `open <url>` | `--tab active`, `--full`, `--only`/`--match`, `--text-out <file>` (with `--only text`: page text to a markdown file, stdout gets `{title,url,textLength,path}`), `--text-from <N>` / `--text-limit <N>` (read the text in windows: `{text,textFrom,textEnd,nextTextFrom?}`), `--brief` (title, url, forms with field names, `{id,role,name,type?}` elements; overlays omitted) with `--grep <regex>` and `--overlays` (`--wait-net-idle`: planned, see `wait`) | compact snapshot; http(s) only, bare host gets https://; active attaches without navigating and ignores the URL | nav | v1 | verified |
+| `snap` | `--full` (no truncation), `--only`/`--match`, `--text-from`/`--text-limit`, `--brief`/`--grep`/`--overlays` (as `open`); a truncated snapshot carries `nextTextFrom`; elements/links inside fixed-position overlays or dialogs carry `overlay:true` | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | verified |
+| `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `found`/`confident` flags; a match must clear the threshold and share a word with the intent, otherwise `found:false`, `matches:[]` and weak `candidates` for inspection | none | v1 | implemented |
 | `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | verified |
 | `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | implemented |
 | `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators (redacted metadata) | none | v1 | implemented |
@@ -50,7 +50,7 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 
 | Command | Result | Phase | Status |
 |---|---|---|---|
-| `service start\|stop\|status` | service state, versions | v1 | implemented |
+| `service start\|stop\|status` | `start --wait <ms>` (default 8000, `ROBBER_START_WAIT_MS`): after a fresh start waits for an already paired extension to connect and adds `waitedMs`; service state, versions | v1 | implemented |
 | `service run` | foreground service (hidden; used by `start`) | v1 | implemented |
 | `service resume` | clears HALT | v1 | implemented |
 | `config get\|set\|unset [key]` | `port` now; `laya.threshold`, `laya.router` with `find` | v1 | implemented |

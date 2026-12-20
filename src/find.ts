@@ -29,8 +29,10 @@ export type FindResult = {
   intent: string;
   laya: boolean;
   confident: boolean;
+  found: boolean;
   threshold: number;
   matches: FindMatch[];
+  candidates?: FindMatch[]; // weak leads, only when nothing qualified (found: false)
 };
 
 const QUESTIONS = JSON.stringify({
@@ -122,6 +124,14 @@ export function rankWithText(candidates: Candidate[], intent: string): FindMatch
   return scored.sort((a, b) => b.confidence - a.confidence);
 }
 
+// A score alone is not enough: Laya can rate an unrelated link 0.6. The intent must share a word (prefix match, 3+ letters)
+// with the candidate's name, role, type or href. ponytail: semantic synonyms ("cart" vs "basket") need the name to share a word.
+export function lexicallyRelevant(c: Pick<Candidate, "name" | "role" | "type" | "href">, intent: string): boolean {
+  const all = tokens(intent), long = all.filter((t) => t.length >= 3), q = long.length ? long : all;
+  const hay = tokens(`${c.name} ${c.role} ${c.type ?? ""} ${c.href ?? ""}`).filter((t) => t.length >= 3 || q.includes(t));
+  return q.some((a) => hay.some((b) => a.startsWith(b) || b.startsWith(a)));
+}
+
 let lastDaemonFailAt = 0;
 const DAEMON_COOLDOWN_MS = 60_000;
 
@@ -207,6 +217,7 @@ export async function findElements(
     formId?: string;
     threshold?: number;
     router?: boolean;
+    ranking?: boolean; // form fill: keep the ranked list even when nothing qualifies (it applies its own threshold)
     scoreWithLaya?: (candidates: Candidate[], intent: string) => Promise<number[] | null>;
   } = {},
 ): Promise<FindResult> {
@@ -214,7 +225,7 @@ export async function findElements(
   const threshold = opts.threshold ?? 0.55;
   const candidates = buildCandidates(snap, opts.formId);
   if (!candidates.length) {
-    return { intent, laya: false, confident: false, threshold, matches: [] };
+    return { intent, laya: false, confident: false, found: false, threshold, matches: [] };
   }
 
   const textRanked = rankWithText(candidates, intent);
@@ -261,14 +272,10 @@ export async function findElements(
     ranked = textRanked;
   }
 
-  const best = ranked[0]?.confidence ?? 0;
-  const confident = best >= threshold;
-  const limit = confident ? top : 10;
-  return {
-    intent,
-    laya: usedLaya,
-    confident,
-    threshold,
-    matches: ranked.slice(0, limit),
-  };
+  const byId = new Map(candidates.map((c) => [c.id, c]));
+  const good = ranked.filter((m) => m.confidence >= threshold && lexicallyRelevant(byId.get(m.id)!, intent));
+  if (opts.ranking) return { intent, laya: usedLaya, confident: good.length > 0, found: good.length > 0, threshold, matches: ranked.slice(0, good.length ? top : 10) };
+  return good.length
+    ? { intent, laya: usedLaya, confident: true, found: true, threshold, matches: [...good, ...ranked.filter((m) => !good.includes(m))].slice(0, top) } // qualifying matches first
+    : { intent, laya: usedLaya, confident: false, found: false, threshold, matches: [], candidates: ranked.slice(0, 5) };
 }

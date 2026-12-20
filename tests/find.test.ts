@@ -46,7 +46,27 @@ describe("find candidates & ranking (ticket 07)", () => {
     expect(res.matches[0]!.confidence).toBeCloseTo(0.92, 2);
   });
 
-  test("below threshold returns top-10 with confident: false", async () => {
+  test("a weak, unrelated match is not found: matches [] with found:false (no login control on the page)", async () => {
+    const page = {
+      ...SNAP, forms: [],
+      elements: [{ id: "e1", role: "searchbox", name: "Пошук", type: "search", locators: ["#q"] }],
+      links: [{ id: "e2", text: "Всі блоги", href: "https://dou.test/blogs", locators: ["#b"] }, { id: "e3", text: "Форум", href: "https://dou.test/forum", locators: ["#f"] }],
+    };
+    const res = await findElements(page, "Log in", { scoreWithLaya: async (cands) => cands.map((c) => (c.id === "e2" ? 0.626 : 0.2)) });
+    expect(res.found).toBe(false);
+    expect(res.confident).toBe(false);
+    expect(res.matches).toEqual([]);
+    expect(res.candidates!.length).toBeGreaterThan(0);
+    const text = await findElements(page, "Log in", { scoreWithLaya: async () => null });
+    expect(text.found).toBe(false);
+    // the same score on a control that shares a word with the intent is found
+    const withLogin = { ...page, links: [...page.links, { id: "e4", text: "Login", href: "https://dou.test/login", locators: ["#l"] }] };
+    const ok = await findElements(withLogin, "Log in", { scoreWithLaya: async (cands) => cands.map((c) => (c.id === "e4" ? 0.7 : c.id === "e2" ? 0.626 : 0.2)) });
+    expect(ok.found).toBe(true);
+    expect(ok.matches[0]!.id).toBe("e4");
+  });
+
+  test("below threshold returns no matches with found: false and weak candidates", async () => {
     const many = {
       ...SNAP,
       elements: Array.from({ length: 15 }, (_, i) => ({
@@ -64,7 +84,9 @@ describe("find candidates & ranking (ticket 07)", () => {
       scoreWithLaya: async (cands) => cands.map((_, i) => 0.3 - i * 0.01),
     });
     expect(res.confident).toBe(false);
-    expect(res.matches.length).toBe(10);
+    expect(res.found).toBe(false);
+    expect(res.matches).toEqual([]);
+    expect(res.candidates!.length).toBe(5);
   });
 
   test("Laya unavailable falls back to text-match ranking with laya: false (including Ukrainian)", async () => {

@@ -1,6 +1,6 @@
 # robber
 
-CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.7**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
+CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.4.8**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
 
 `robber` is a local service plus a paired Chrome extension. It opens pages in its own tab group, returns compact snapshots with per-snapshot ids (`e1..`, `f1`), maps plain-language intents to elements, records network traffic, and keeps a redacted site map per host. Actions that may change remote state return a preview until you pass `--confirm`.
 
@@ -18,6 +18,8 @@ robber net record stop
 robber net show --summary
 robber site show example.com
 ```
+
+`snap`/`open` cut long page text; read the rest with `--text-from <N>` (the result carries `nextTextFrom`). `--brief` returns just forms and `{id, role, name}` elements (add `--grep <regex>` to filter, `--overlays` to include cookie banners and modals, which are marked `overlay: true` in full snapshots). `find` answers `found: false` with no matches when nothing qualifies.
 
 Element ids come from the **latest** `snap` and are reassigned on every snapshot. If a page changes or an id is rejected with `STALE_REF`, run `robber snap` and resolve the target again.
 

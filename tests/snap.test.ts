@@ -45,6 +45,52 @@ describe("open / snap", () => {
     }
   });
 
+  test("--text-from/--text-limit read a window and report the next offset; truncated snapshots point at it", async () => {
+    const svc = await startSvc();
+    try {
+      const long = { ...SNAP, text: "0123456789".repeat(5), textLength: 50 };
+      await pairedExt(svc, { tools: { open: () => long, snap: (a: any) => (a.full ? long : { ...long, text: long.text.slice(0, 10), truncated: true }) } });
+      const a = await svc.run("snap", "--text-from", "5", "--text-limit", "20");
+      expect(a.json).toEqual({ title: "Shop", url: SNAP.url, textLength: 50, text: long.text.slice(5, 25), textFrom: 5, textEnd: 25, nextTextFrom: 25 });
+      const b = await svc.run("open", "shop.test/login", "--text-from", "25");
+      expect(b.json.text).toBe(long.text.slice(25)); expect(b.json.nextTextFrom).toBeUndefined();
+      expect((await svc.run("snap")).json.nextTextFrom).toBe(10);
+      expect((await svc.run("snap", "--text-from", "-1")).code).toBe(2);
+      expect((await svc.run("snap", "--text-limit", "0")).code).toBe(2);
+      expect((await svc.run("snap", "--only", "links", "--text-from", "1")).code).toBe(2);
+    } finally { await svc.stop(); }
+  });
+
+  test("--brief lists forms with field names and compact elements, hides overlays unless --overlays, --grep filters", async () => {
+    const svc = await startSvc();
+    try {
+      const snap = {
+        ...SNAP, text: "Welcome back\nCookies help us\nBye", textLength: 33,
+        elements: [...SNAP.elements, { id: "e5", role: "button", name: "Accept cookies", overlay: true, locators: ["#ck"] }],
+      };
+      await pairedExt(svc, { tools: { open: () => snap, snap: () => snap } });
+      const r = await svc.run("snap", "--brief");
+      expect(r.json).toEqual({
+        title: "Shop", url: SNAP.url, textLength: 33,
+        forms: [{ id: "f1", action: SNAP.forms[0]!.action, method: "post", fields: [{ id: "e1", name: "Email" }, { id: "e2", name: "Password" }, { id: "e3", name: "Sign in" }] }],
+        elements: [
+          { id: "e1", role: "textbox", name: "Email", type: "email" }, { id: "e2", role: "textbox", name: "Password", type: "password" },
+          { id: "e3", role: "button", name: "Sign in", type: "submit" }, { id: "e4", role: "link", name: "Forgot password?" },
+        ],
+        overlaysOmitted: 1,
+      });
+      const o = await svc.run("open", "shop.test/login", "--brief", "--overlays");
+      expect(o.json.elements.find((e: any) => e.id === "e5")).toEqual({ id: "e5", role: "button", name: "Accept cookies", overlay: true });
+      expect(o.json.overlaysOmitted).toBeUndefined();
+      const g = await svc.run("snap", "--brief", "--grep", "sign|cookies");
+      expect(g.json.elements.map((e: any) => e.id)).toEqual(["e3"]);
+      expect(g.json.textLines).toEqual(["Cookies help us"]);
+      expect(JSON.stringify(g.json)).not.toContain("locators");
+      expect((await svc.run("snap", "--overlays")).code).toBe(2);
+      expect((await svc.run("snap", "--grep", "x")).code).toBe(2);
+    } finally { await svc.stop(); }
+  });
+
   test("open --text-out writes title, url and text to a file and keeps the text out of stdout", async () => {
     const svc = await startSvc();
     try {

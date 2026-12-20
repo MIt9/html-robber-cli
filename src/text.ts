@@ -98,7 +98,7 @@ const LINKS_SHOWN = 20;
 // Snapshot on a terminal: header, counts, short text, then one line per element / form / link (links capped).
 VIEWS.snap = (s) => !(s.elements && s.links && s.forms && s.unsupported) ? lines(s).join("\n") : [ // --only: partial snapshot
   s.title || "(no title)", s.url,
-  [plural(s.elements.length, "element"), plural(s.links.length, "link"), plural(s.forms.length, "form"), `text ${s.textLength} chars${s.truncated ? " (truncated, --full for all)" : ""}`].join(" · ")
+  [plural(s.elements.length, "element"), plural(s.links.length, "link"), plural(s.forms.length, "form"), `text ${s.textLength} chars${s.truncated ? ` (truncated: --full for all, or --text-from ${s.nextTextFrom ?? 0} for the rest)` : ""}`].join(" · ")
     + (s.omitted ? ` · not shown: ${[s.omitted.elements && plural(s.omitted.elements, "element"), s.omitted.links && plural(s.omitted.links, "link")].filter(Boolean).join(", ")} (--full)` : ""),
   ...(s.text ? ["", cut(s.text, 300)] : []),
   ...(s.elements.length ? ["", "Elements:", ...s.elements.map((e: any) => `  ${e.id} ${e.role} ${JSON.stringify(e.name)}${e.type ? ` ${e.type}` : ""}${e.checked !== undefined ? (e.checked ? " [x]" : " [ ]") : ""}${e.value ? ` = ${cut(e.value, 40)}` : ""}${typeof e.files === "number" ? ` (${plural(e.files, "file")})` : ""}${e.disabled ? " (disabled)" : ""}`)] : []),
@@ -145,9 +145,9 @@ VIEWS.submit = fmtDiff;
 VIEWS.upload = fmtDiff;
 VIEWS.wait = (r) => `Matched: ${(r.matched ?? []).join(", ")} (${r.elapsedMs}ms)\n${r.url ?? ""}`;
 VIEWS.find = (r) => [
-  `Find ${JSON.stringify(r.intent)} · ${r.confident ? "confident" : "low confidence (showing up to 10)"} · laya: ${r.laya ? "true" : "false (text fallback)"}`,
-  ...(r.matches?.length
-    ? r.matches.map((m: any) => `  ${m.id} (${m.confidence.toFixed(2)}) ${m.role} ${JSON.stringify(m.name)}${m.type ? ` ${m.type}` : ""}${m.formId ? ` [${m.formId}]` : ""}${m.locators?.[0] ? `  ${cut(m.locators[0], 50)}` : ""}`)
+  `Find ${JSON.stringify(r.intent)} · ${r.found ? "found" : "NOT FOUND (no element clears the threshold with a matching word)"} · laya: ${r.laya ? "true" : "false (text fallback)"}`,
+  ...((r.matches?.length ? r.matches : r.candidates ?? []).length
+    ? (r.matches?.length ? r.matches : r.candidates).map((m: any) => `  ${m.id} (${m.confidence.toFixed(2)}) ${m.role} ${JSON.stringify(m.name)}${m.type ? ` ${m.type}` : ""}${m.formId ? ` [${m.formId}]` : ""}${m.locators?.[0] ? `  ${cut(m.locators[0], 50)}` : ""}`)
     : ["  (no matching candidates)"]),
 ].join("\n");
 VIEWS["form fill"] = (r) => {

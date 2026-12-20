@@ -49,31 +49,67 @@ const FULL: Opt = { type: "boolean", description: "No truncation: whole main tex
 const SNAP_FLAG: Opt = { type: "boolean", description: "Return the full snapshot instead of a diff" };
 const PARTS = ["text", "links", "elements", "forms"];
 const ONLY: Opt = { type: "string", description: "Comma-separated parts to return, untruncated and without locators: text,links,elements,forms" };
+const BRIEF: Opt = { type: "boolean", description: "Compact view: title, url, forms with field names, interactive elements as {id, role, name, type?}; no locators, values or long text; elements inside overlays/dialogs are left out" };
+const GREP: Opt = { type: "string", description: "With --brief: keep only elements whose role/name/type match this case-insensitive regex, and add the matching page text lines (max 20) as textLines" };
+const OVERLAYS: Opt = { type: "boolean", description: "With --brief: also list elements inside fixed-position overlays/dialogs (cookie banners, modals, floating widgets)" };
+const TEXT_FROM: Opt = { type: "string", description: "Read page text from this character offset (needs/implies --only text); returns {text, textFrom, textEnd, nextTextFrom?} so a truncated page can be read to the end" };
+const TEXT_LIMIT: Opt = { type: "string", description: "Characters of text returned with --text-from (default 10000)" };
 const MATCH: Opt = { type: "string", description: "With --only: keep links/elements whose text, name or href matches this case-insensitive regex" };
 
-// `open` / `snap`: --only trims the full snapshot on the CLI side, so agents do not pay for locators and unused parts.
+const nonNeg = (opts: Record<string, unknown>, k: string) => {
+  if (opts[k] === undefined) return undefined;
+  const n = Number(opts[k]);
+  if (!Number.isInteger(n) || n < 0 || String(opts[k]).trim() === "") usage(`--${k} must be a non-negative integer`);
+  return n;
+};
+const TEXT_WINDOW = 10_000;
+
+// `open` / `snap`: --only, --brief and --text-from trim the full snapshot on the CLI side, so agents do not pay for locators and unused parts.
 async function pageView(name: string, args: object, opts: Record<string, unknown>) {
-  if (opts.only === undefined) {
+  const textFrom = nonNeg(opts, "text-from"), textLimit = nonNeg(opts, "text-limit");
+  if (textLimit === 0) usage("--text-limit must be at least 1");
+  const windowed = textFrom !== undefined || textLimit !== undefined, brief = !!opts.brief;
+  if (opts.overlays && !brief) usage("--overlays needs --brief");
+  if (opts.grep !== undefined && !brief) usage("--grep needs --brief");
+  if (opts.only === undefined && !brief && !windowed) {
     if (opts["text-out"] !== undefined) usage("--text-out needs --only text");
     if (opts.match !== undefined) usage("--match needs --only");
-    return tool(name, { ...args, full: !!opts.full });
+    const r: any = await tool(name, { ...args, full: !!opts.full });
+    return r?.truncated && typeof r.text === "string" ? { ...r, nextTextFrom: r.text.length } : r; // read the rest with --text-from
   }
-  const only = String(opts.only).split(",").map((v) => v.trim()).filter(Boolean);
-  if (!only.length || only.some((v) => !PARTS.includes(v))) usage(`--only takes a comma-separated list of ${PARTS.join(",")}`);
+  if (brief && (opts.only !== undefined || windowed || opts["text-out"] !== undefined || opts.match !== undefined)) usage("--brief cannot be combined with --only, --match, --text-from, --text-limit or --text-out");
+  const only = opts.only === undefined ? (brief ? [] : ["text"]) : String(opts.only).split(",").map((v) => v.trim()).filter(Boolean);
+  if (opts.only !== undefined && (!only.length || only.some((v) => !PARTS.includes(v)))) usage(`--only takes a comma-separated list of ${PARTS.join(",")}`);
   if (opts["text-out"] !== undefined && !only.includes("text")) usage("--text-out needs --only to include text");
-  let re: RegExp | undefined;
+  if (windowed && !only.includes("text")) usage("--text-from/--text-limit need --only to include text");
+  let re: RegExp | undefined, gre: RegExp | undefined;
   try { if (opts.match !== undefined) re = new RegExp(String(opts.match), "i"); } catch { usage("--match is not a valid regular expression"); }
+  try { if (opts.grep !== undefined) gre = new RegExp(String(opts.grep), "i"); } catch { usage("--grep is not a valid regular expression"); }
   const s: any = await tool(name, { ...args, full: true });
   const out: Record<string, unknown> = { title: s.title, url: s.url, textLength: s.textLength };
+  if (brief) { // forms with field names; interactive elements as {id, role, name, type?}; no locators, values or long text
+    const all = [...s.elements, ...s.links.map((l: any) => ({ id: l.id, role: "link", name: l.text, overlay: l.overlay }))];
+    const shown = all.filter((e: any) => opts.overlays || !e.overlay);
+    const nameOf = new Map(all.map((e: any) => [e.id, e.name]));
+    out.forms = s.forms.map((f: any) => ({ id: f.id, action: f.action, method: f.method, fields: f.fields.map((id: string) => ({ id, name: nameOf.get(id) ?? "" })) }));
+    out.elements = shown.filter((e: any) => !gre || gre.test(`${e.role} ${e.name} ${e.type ?? ""}`))
+      .map((e: any) => ({ id: e.id, role: e.role, name: String(e.name ?? "").slice(0, 80), ...(e.type && { type: e.type }), ...(e.overlay && { overlay: true }) }));
+    if (all.length > shown.length) out.overlaysOmitted = all.length - shown.length;
+    if (gre) out.textLines = String(s.text ?? "").split("\n").filter((l) => gre!.test(l)).slice(0, 20).map((l) => l.trim().slice(0, 200));
+    return out;
+  }
   for (const part of only) {
-    out[part] = part === "links" || part === "elements"
+    if (part === "text" && windowed) {
+      const text = String(s.text ?? ""), from = textFrom ?? 0, end = Math.min(text.length, from + (textLimit ?? TEXT_WINDOW));
+      Object.assign(out, { text: text.slice(from, end), textFrom: from, textEnd: end, ...(end < text.length && { nextTextFrom: end }) });
+    } else out[part] = part === "links" || part === "elements"
       ? s[part].filter((e: any) => !re || re.test(`${e.text ?? e.name ?? ""} ${e.href ?? ""}`)).map(({ locators, ...e }: any) => e)
       : s[part];
   }
   if (opts["text-out"] !== undefined) {
     const path = resolvePath(String(opts["text-out"]));
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `# ${s.title}\n\nURL: ${s.url}\n\n${s.text}\n`);
+    writeFileSync(path, `# ${s.title}\n\nURL: ${s.url}\n\n${out.text}\n`);
     delete out.text;
     out.path = path;
   }
@@ -86,7 +122,7 @@ const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effec
 const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
 const SUBMIT_ARG: Arg = { name: "id", description: "Form id (f1) or element id inside a form (e.g. e1)", required: true };
 
-const SNAP_OUT = "{title, url, text, textLength, truncated?, elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], embedded:[{name, bytes}], omitted?}";
+const SNAP_OUT = "{title, url, text, textLength, truncated?, nextTextFrom? (when truncated), elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], embedded:[{name, bytes}], omitted?}; elements/links inside fixed-position overlays or dialogs carry overlay:true";
 const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; {preview:true, ...} when flagged without --confirm; or full snapshot with --snap; STALE_REF (exit 5)";
 
 export const COMMANDS: Record<string, Cmd> = {
@@ -95,17 +131,17 @@ export const COMMANDS: Record<string, Cmd> = {
     args: [{ name: "url", description: "http(s) url; a bare host/path gets https://", required: true }],
     options: {
       tab: { type: "string", description: "`active`: attach to the current tab without navigating it; the URL argument is ignored", values: ["active"] },
-      full: FULL, only: ONLY, match: MATCH, "text-out": TEXT_OUT,
+      full: FULL, only: ONLY, match: MATCH, "text-out": TEXT_OUT, brief: BRIEF, grep: GREP, overlays: OVERLAYS, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT,
     },
-    sideEffect: "nav", output: `${SNAP_OUT}; with --only: {title, url, textLength} plus the chosen parts (with --text-out: text goes to the file, {path} added); NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
-    examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply", "robber open example.com/job --only text --text-out out/job.md"],
+    sideEffect: "nav", output: `${SNAP_OUT}; with --brief: {title, url, textLength, forms, elements:[{id, role, name, type?}], overlaysOmitted?, textLines?}; with --only: {title, url, textLength} plus the chosen parts (text windowed by --text-from/--text-limit: {text, textFrom, textEnd, nextTextFrom?}) (with --text-out: text goes to the file, {path} added); NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
+    examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply", "robber open example.com/job --only text --text-out out/job.md", "robber open example.com --brief --grep login", "robber open example.com/long --text-from 2000 --text-limit 8000"],
     run: ({ args, opts }) => pageView("open", { url: normUrl(args[0]!), tab: opts.tab === "active" ? "active" : "group" }, opts),
   },
   snap: {
     description: "Compact snapshot of robber's current tab (last opened or attached); ids e1.. are valid until the next snapshot",
-    options: { full: FULL, only: ONLY, match: MATCH },
-    sideEffect: "none", output: `${SNAP_OUT}; with --only: {title, url, textLength} plus the chosen parts; NO_TAB when the tab was closed or nothing was opened yet`,
-    examples: ["robber snap", "robber snap --full", "robber snap --only text"],
+    options: { full: FULL, only: ONLY, match: MATCH, brief: BRIEF, grep: GREP, overlays: OVERLAYS, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT },
+    sideEffect: "none", output: `${SNAP_OUT}; with --brief: {title, url, textLength, forms, elements:[{id, role, name, type?}], overlaysOmitted?, textLines?}; with --only: {title, url, textLength} plus the chosen parts (text windowed by --text-from/--text-limit: {text, textFrom, textEnd, nextTextFrom?}); NO_TAB when the tab was closed or nothing was opened yet`,
+    examples: ["robber snap", "robber snap --full", "robber snap --only text", "robber snap --brief", "robber snap --brief --overlays", "robber snap --text-from 10000"],
     run: ({ opts }) => pageView("snap", {}, opts),
   },
   data: {
@@ -186,13 +222,13 @@ export const COMMANDS: Record<string, Cmd> = {
     },
   },
   find: {
-    description: "Rank snapshot elements matching an intent via local Laya (or text fallback); returns top-3 or top-10 if low confidence",
+    description: "Rank snapshot elements matching an intent via local Laya (or text fallback); returns the top-3, or found:false with no matches",
     args: [{ name: "intent", description: "Natural language description of the element to find", required: true }],
     options: {
       top: { type: "string", description: "Max matches to return when confident (default 3)" },
       form: { type: "string", description: "Limit candidates to one form id (e.g. f1)" },
     },
-    sideEffect: "none", output: "{intent, laya:boolean, confident:boolean, threshold, matches:[{id, kind, role, name, type?, href?, formId?, confidence, locators?}]}",
+    sideEffect: "none", output: "{intent, laya:boolean, found:boolean, confident:boolean, threshold, matches:[{id, kind, role, name, type?, href?, formId?, confidence, locators?}], candidates?}; found:false with matches:[] when no element both clears the threshold and shares a word with the intent (candidates = weak leads, do not act on them)",
     examples: ['robber find "checkout button"', 'robber find "email" --form f1 --top 3'],
     run: ({ args, opts }) => rpc("find", { intent: args[0]!, ...(opts.top !== undefined && { top: opts.top }), ...(opts.form !== undefined && { form: opts.form }) }, live(loadCfg())),
   },
@@ -263,8 +299,22 @@ export const COMMANDS: Record<string, Cmd> = {
   },
   "service start": {
     description: "Start the local service in the background (no-op if already running)",
-    sideEffect: "local", output: "Service status; alreadyRunning:true when it was running", examples: ["robber service start"],
-    run: async () => withExtFolder(await serviceCommand("start")),
+    options: { wait: { type: "string", description: "Milliseconds to wait for the extension to connect after a fresh start (0..60000, default 8000, 0 = do not wait; only when an extension is already paired; env ROBBER_START_WAIT_MS sets the default)" } },
+    sideEffect: "local", output: "Service status; alreadyRunning:true when it was running; waitedMs when it waited for the extension (connected shows the outcome)", examples: ["robber service start", "robber service start --wait 0"],
+    run: async ({ opts }) => {
+      const wait = opts.wait === undefined ? Number(process.env.ROBBER_START_WAIT_MS ?? 8000) : Number(opts.wait);
+      if (!Number.isInteger(wait) || wait < 0 || wait > 60_000) usage("--wait must be an integer 0..60000 ms");
+      let s: any = await serviceCommand("start");
+      if (!s.alreadyRunning && s.paired && !s.connected && wait > 0) { // a paired extension reconnects a few seconds after a restart; nothing to wait for before pairing
+        const t0 = Date.now();
+        while (!s.connected && Date.now() - t0 < wait) {
+          await new Promise((r) => setTimeout(r, 250));
+          s = (await serviceCommand("status").catch(() => s)) as any;
+        }
+        s = { ...s, waitedMs: Date.now() - t0 };
+      }
+      return withExtFolder(s);
+    },
   },
   "service stop": {
     description: "Stop the local service",

@@ -67,6 +67,7 @@ export async function planFormFill(
     const res = await findElements(subSnap, key, {
       top: formEls.length || 1,
       formId,
+      ranking: true,
       threshold,
       router: opts.router,
       scoreWithLaya: opts.scoreWithLaya,

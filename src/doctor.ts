@@ -18,7 +18,7 @@ export async function doctor() {
   add("versions", svcOk && extOk,
     `cli ${VERSION}${COMPILED ? "" : " (source)"}, service ${st.running ? st.version : "-"}, extension ${st.extension ?? "-"} (same major.minor required, patch may differ)`,
     !svcOk ? "Restart the service on this binary: `robber service stop && robber service start`."
-      : st.connected ? "Run `robber extension install`, then `robber extension reload` (or Reload in chrome://extensions)." : "Connect the extension first (see `extension connected`).");
+      : st.connected ? "Run `robber extension install`, then `robber extension reload` (or Reload in chrome://extensions)." : "Connect the extension first (check with `robber extension ping`).");
 
   add("port", !st.portInUse && !st.portMismatch,
     st.portInUse ? st.error : st.portMismatch ? `service runs on ${st.port}, config says ${st.configuredPort}` : `${st.port ?? cfg.port} ${st.running ? "held by robber" : "free"}`,
@@ -35,7 +35,7 @@ export async function doctor() {
   add("halt", !st.halt, st.halt ? `halted: ${st.halt.reason}` : st.hostHalts?.length ? `working; waiting for you on ${st.hostHalts.map((h: any) => h.host).join(", ")}` : "not halted", "Resolve the blocker in Chrome, then run `robber service resume`.");
 
   add("extension connected", !!st.connected, st.connected ? `id ${st.extensionId ?? "?"}` : `not connected${st.running ? "" : " (service down)"}; expected id ${st.expectedExtensionId ?? "?"}`,
-    "Run `robber extension install` and load it in Chrome; check the port in its popup matches `robber service status`.");
+    "Run `robber extension install` and load it in Chrome; it may still be reconnecting after a service start, so retry in a few seconds (`robber extension ping`); check the port in its popup matches `robber service status`.");
 
   add("paired", !!st.paired && !!st.authenticated,
     !st.running ? "service down" : !st.paired ? "service has no pairing secret" : !st.connected ? "secret present; extension not connected"

@@ -97,6 +97,25 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       if (hasAttr(el, 'hidden')) return false;
       try { return !checkVisibility || checkVisibility(el, { visibilityProperty: true }); } catch { return true; } // e.g. an engine that recurses per ancestor
     };
+    // Conservative: only semantic dialogs or fixed-position, stacked (z-index >= 10) boxes that are not site chrome (header/nav).
+    // Elements are only marked, never dropped. ponytail: shadow-root ancestors are not crossed; upgrade by walking host elements.
+    const overlayCache = new Map();
+    const isOverlayBox = (a) => {
+      if (['DIALOG'].includes(tag(a)) || ['dialog', 'alertdialog'].includes((attr(a, 'role') || '').toLowerCase()) || attr(a, 'aria-modal') === 'true') return true;
+      if (['HEADER', 'NAV', 'BODY', 'HTML'].includes(tag(a)) || ['banner', 'navigation'].includes((attr(a, 'role') || '').toLowerCase())) return false;
+      try { const cs = win.getComputedStyle(a); return cs.position === 'fixed' && Number.parseInt(cs.zIndex, 10) >= 10; } catch { return false; }
+    };
+    function inOverlay(el) {
+      const chain = [];
+      let r = false;
+      for (let a = el; a && nodeType(a) === 1; a = parentNode(a)) {
+        if (overlayCache.has(a)) { r = overlayCache.get(a); break; }
+        chain.push(a);
+        if (isOverlayBox(a)) { r = true; break; }
+      }
+      for (const a of chain) overlayCache.set(a, r);
+      return r;
+    }
     function nameOf(el, role) {
       const root = rootOf(el);
       const ids = (attr(el, 'aria-labelledby') || '').split(/\s+/).filter(Boolean);
@@ -286,7 +305,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
         if (++linksTotal > MAX_LINKS && !full) continue;
         const id = allocId(el);
         refs.set(id, el);
-        links.push({ id, text: clean(name, NAME_MAX), href: redactUrl(href), locators: locatorsOf(el, role, name, f.scope) });
+        links.push({ id, text: clean(name, NAME_MAX), href: redactUrl(href), ...(inOverlay(el) && { overlay: true }), locators: locatorsOf(el, role, name, f.scope) });
         continue;
       }
       if (++elementsTotal > MAX_ELEMENTS && !full) continue;
@@ -300,6 +319,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       if (t === 'INPUT' && type === 'file') e.files = el.files ? el.files.length : 0; // presence only: no file names
       if (role === 'checkbox' || role === 'radio' || role === 'switch') e.checked = typeof el.checked === 'boolean' ? el.checked : attr(el, 'aria-checked') === 'true';
       if (matches(el, ':disabled') || (CONTROLS.has(t) && closest(el, 'fieldset[disabled]')) || attr(el, 'aria-disabled') === 'true') e.disabled = true; // ponytail: ignores the first-<legend> exception
+      if (inOverlay(el)) e.overlay = true;
       e.locators = locatorsOf(el, role, name, f.scope);
       elements.push(e);
     }
