@@ -3,8 +3,8 @@ import { resolve as resolvePath } from "node:path";
 import { rpc } from "./client";
 import { loadCfg } from "./config";
 import { live } from "./ctl";
-import { usage } from "./errors";
-import { pickTarget, type Kinds, type Picked, type Sel } from "./target";
+import { CliError, usage } from "./errors";
+import { isMissingTarget, pickTarget, type Kinds, type Picked, type Sel } from "./target";
 
 // One implementation behind click/follow/submit/fill/type/press/upload (CLI) and the same steps in `robber run`.
 export type ActKind = "click" | "follow" | "submit" | "fill" | "type" | "press" | "upload";
@@ -27,6 +27,28 @@ export async function resolveSel(sel: Sel, kind: ActKind): Promise<Picked> {
   return pickTarget(snap, { name: sel.name!, role: sel.role, nth: sel.nth }, KINDS[kind]);
 }
 
+/** Poll fresh snapshots until an element (or link) with this name exists; TIMEOUT otherwise. Uses the matching tiers of the name selectors. */
+export async function waitName(sel: { name: string; role?: string }, timeoutMs: number): Promise<{ url: string; picked: Picked | undefined }> {
+  const t0 = Date.now();
+  for (let last = "";;) {
+    const snap: any = await tool("snap", { full: true });
+    try { return { url: snap.url, picked: pickTarget(snap, sel, ["element", "link"]) }; }
+    catch (e) {
+      if (e instanceof CliError && e.code === "AMBIGUOUS_TARGET") return { url: snap.url, picked: undefined }; // several elements carry the name: it exists
+      if (!isMissingTarget(e)) throw e;
+      last = (e as Error).message;
+    }
+    if (Date.now() - t0 >= timeoutMs) throw new CliError("TIMEOUT", `Wait timed out after ${Date.now() - t0}ms; ${last}`, "Increase --timeout or run `robber snap --brief` to see the element names.");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+/** USAGE for a file that does not exist; a value that cannot be a path was most likely a --var-file substitution. */
+export const missingFile = (src: string, label = "File not found"): never => {
+  const contents = src.includes("\n") || src.length > 255;
+  return usage(`${label}: ${contents ? JSON.stringify(src.slice(0, 60)) + (src.length > 60 ? "…" : "") : src}${contents ? " (looks like file contents; use --var for a path)" : ""}`);
+};
+
 export const TEXT_CAP = 1_048_576; // bytes of text accepted from a file or stdin
 /** Read text from a file, or stdin when src is "-". Capped at TEXT_CAP bytes. */
 export async function readText(src: string): Promise<string> {
@@ -34,7 +56,7 @@ export async function readText(src: string): Promise<string> {
   if (src === "-") { const s = await Bun.stdin.text(); if (Buffer.byteLength(s) > TEXT_CAP) tooBig(Buffer.byteLength(s)); return s; }
   const path = resolvePath(src);
   let size = 0;
-  try { const st = statSync(path); if (!st.isFile()) usage(`Not a regular file: ${src}`); size = st.size; } catch (e: any) { if (e?.code === "USAGE") throw e; usage(`File not found: ${src}`); }
+  try { const st = statSync(path); if (!st.isFile()) usage(`Not a regular file: ${src}`); size = st.size; } catch (e: any) { if (e?.code === "USAGE") throw e; missingFile(src); }
   if (size > TEXT_CAP) tooBig(size);
   return readFileSync(path, "utf8");
 }

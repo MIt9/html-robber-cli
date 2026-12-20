@@ -41,6 +41,18 @@ describe("name selector", () => {
   });
 });
 
+describe("name selector typos", () => {
+  test("NOT_FOUND suggests the nearest names by edit distance when the text ranking finds nothing", () => {
+    const e = code(() => pickTarget(S, { name: "Publishh" }, ["element"]));
+    expect(e.code).toBe("NOT_FOUND");
+    expect((e.extra.candidates as any[]).map((c) => c.name)).toContain("Publish");
+    expect(e.message).toContain("Nearest:"); expect(e.message).toContain('"Publish"');
+    expect((code(() => pickTarget(S, { name: "Dleete" }, ["element"])).extra.candidates as any[]).map((c) => c.name)).toEqual(expect.arrayContaining(["Delete", "delete"]));
+    expect(code(() => pickTarget(S, { name: "qqqqqqqq" }, ["element"])).extra.candidates).toEqual([]);
+    expect((code(() => pickTarget(S, { name: "Publishh" }, ["element"])).extra.candidates as any[]).length).toBeLessThanOrEqual(5);
+  });
+});
+
 describe("recipe runner", () => {
   const dir = tmp();
   const write = (steps: unknown[]) => { const p = join(dir, `r${Math.random()}.json`); writeFileSync(p, JSON.stringify({ steps })); return p; };
@@ -97,6 +109,37 @@ describe("recipe runner", () => {
     const b = fake({ act: async (k, p) => (k === "upload" ? flagged(k, p) : { url: "u" }) });
     const r2: any = await runRecipe(write(steps), { ...opts, confirm: true }, b.deps);
     expect(r2.completed).toBe(3); expect(r2.steps[1].confirmed).toBe(true);
+  });
+
+  test("approved step runs without --confirm; outward ignores it; bad combinations are USAGE", async () => {
+    const flagged = (kind: any, p: any) => p.confirm ? { url: "u" } : { preview: true, action: kind, id: p.id, reasons: ["upload"] };
+    const steps = [{ do: "upload", name: "Title", path: "a.png", approved: true }, { do: "click", name: "Publish", outward: true }];
+    const a = fake({ act: async (k, p) => flagged(k, p) });
+    const r: any = await runRecipe(write(steps), opts, a.deps);
+    expect(r).toMatchObject({ stoppedBefore: 1, completed: 1 }); expect(r.steps[0]).toMatchObject({ status: "ok", approved: true });
+    expect(a.calls.length).toBe(0); // act is the fake; check via result instead
+    const dry: any = await runRecipe(write(steps), { ...opts, dryRun: true }, a.deps);
+    expect(dry).toMatchObject({ approved: [0], outward: [1] }); expect(dry.steps[0].approved).toBe(true);
+    for (const step of [{ do: "click", name: "x", approved: true, outward: true }, { do: "fill", name: "x", text: "a", approved: true }, { do: "upload", name: "x", path: "a", approved: "yes" }])
+      expect((await runRecipe(write([step]), opts, a.deps).catch((x) => x)).code, JSON.stringify(step)).toBe("USAGE");
+    // approved does not unlock anything for other steps
+    const b = fake({ act: async (k, p) => flagged(k, p) });
+    const r2: any = await runRecipe(write([{ do: "upload", name: "Title", path: "a.png" }]), opts, b.deps);
+    expect(r2.stoppedBefore).toBe(0);
+  });
+
+  test("wait step with name/role is not resolved up front and reaches the wait command", async () => {
+    const { deps, calls } = fake({ resolve: async () => { throw new Error("must not resolve"); } });
+    const r: any = await runRecipe(write([{ do: "wait", name: "Post text", role: "textbox", timeout: 5000 }]), opts, deps);
+    expect(r.ok).toBe(true);
+    expect(calls[0]).toEqual(["wait", [], expect.objectContaining({ name: "Post text", role: "textbox", timeout: "5000" })]);
+    expect((await runRecipe(write([{ do: "wait", role: "textbox" }]), opts, deps).catch((x) => x)).code).toBe("USAGE");
+  });
+
+  test("a file value that looks like contents gets a helpful error in --dry-run", async () => {
+    const { deps } = fake();
+    const e = await runRecipe(write([{ do: "fill", name: "Body", file: "line one\nline two" }]), { ...opts, dryRun: true }, deps).catch((x) => x);
+    expect(e.code).toBe("USAGE"); expect(e.message).toContain("looks like file contents; use --var for a path");
   });
 
   test("optional step is skipped when its target is missing, but not when ambiguous", async () => {

@@ -6,7 +6,7 @@ when rules flag a side effect).
 
 Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot instead of diff).
 
-Name selectors: `click`, `follow`, `submit`, `fill`, `type`, `press` and `upload` accept `--name <text>` (+ `--role <role>`, `--nth <N>`) in place of an id. The command takes a fresh snapshot, picks the element (exact name, then case-insensitive equal, then case-insensitive prefix, then substring; first non-empty tier wins) and acts on it, so ids never go stale. Several matches without `--nth` fail with `AMBIGUOUS_TARGET` (candidates with id, role, name); no match fails with `NOT_FOUND` and the nearest names. `--nth` counts from 1 in snapshot order. `follow` matches links only; `click` matches elements and links; the others match elements.
+Name selectors: `click`, `follow`, `submit`, `fill`, `type`, `press` and `upload` accept `--name <text>` (+ `--role <role>`, `--nth <N>`) in place of an id. The command takes a fresh snapshot, picks the element (exact name, then case-insensitive equal, then case-insensitive prefix, then substring; first non-empty tier wins) and acts on it, so ids never go stale. Several matches without `--nth` fail with `AMBIGUOUS_TARGET` (candidates with id, role, name); no match fails with `NOT_FOUND` and the nearest names (text ranking first; when that finds nothing, up to 5 names within edit distance max(2, 30% of the length) or sharing a 3+ character prefix, so a typo such as `Publishh` still lists `Publish` in `candidates` and in the message). `--nth` counts from 1 in snapshot order. `follow` matches links only; `click` matches elements and links; the others match elements.
 
 Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel `cpsess...` sessions are masked; `net show --raw` is transient and never stored.
 
@@ -18,7 +18,8 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `snap` | `--full` (no truncation), `--only`/`--match`, `--text-from`/`--text-limit`, `--brief`/`--grep`/`--overlays` (as `open`); a truncated snapshot carries `nextTextFrom`; windows are lossless (offsets are UTF-16 units and a window never cuts a surrogate pair, so consecutive pages concatenate to the whole text); elements/links inside fixed-position overlays or dialogs carry `overlay:true` | compact snapshot of robber's current tab, including embedded data block names and byte sizes; `NO_TAB` if closed | none | v1 | verified |
 | `find "<intent>"` | `--top N` (default 3), `--form <id>` | top-N elements + confidence, `found`/`confident` flags; a match must clear the threshold and share a word with the intent, otherwise `found:false`, `matches:[]` and weak `candidates` for inspection | none | v1 | implemented |
 | `data [<name>]` | `--max-bytes N` (default 65536) | list of embedded data blocks, or named block JSON with safe truncation | none | v1 | verified |
-| `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle`, `--timeout ms` | matched condition or timeout error | none | v1 | implemented |
+| `wait` | `--url <glob>` / `--text <s>` / `--el <id>` / `--net-idle` / `--name <text>` (+ `--role <role>`), `--timeout ms` | matched conditions or `TIMEOUT`; `--name` waits until an element or link with that accessible name exists in a fresh snapshot (same matching tiers as the name selectors; sees aria-labels that `--text` cannot), polled by the CLI after the other conditions hold, within the same timeout; its `TIMEOUT` lists the nearest names | none | v1 | implemented |
+| `shot` | `--out <path>` | `{path, bytes, width, height}`: PNG of robber's current tab written with mode 600 (default `<state dir>/shots/shot-<time>.png`); no image data in the JSON. The extension makes robber's tab the active one in its window with `chrome.tabs.captureVisibleTab` and puts the previously active tab back; `CANNOT_ACCESS` if the window is minimized. Needs no new permission (existing http(s) host permissions) | local (file) | v1 | implemented |
 | `site show <host>` | | cached site map: pages, forms, endpoints, embedded keys, locators (redacted metadata) | none | v1 | implemented |
 | `site clear <host>` | | removes cache file | none (local) | v1 | implemented |
 
@@ -34,7 +35,7 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `form fill <formId>` | `--data '<json>'`, `--confirm`, `--snap` | without confirm: mapping plan + unmatched keys; with: diff | confirm | v1 | implemented |
 | `upload <id> <path...>` | `--name`/`--role`/`--nth` (then every argument is a path), `--debugger`, `--confirm`, `--snap` | diff (files attached) | confirm | v1 | implemented |
 | `submit <id>` | `--name`/`--role`/`--nth`, `--confirm`, `--snap` | preview, or diff incl. triggered requests | confirm | v1 | implemented |
-| `run <recipe>` | `--var key=value` (repeatable), `--var-file key=path` (repeatable; `-` = stdin; 1 MiB cap), `--confirm`, `--dry-run`, `--keep-going` | per-step summary `{ok, total, completed, skipped, steps:[{index,do,status,target?,...}]}`; stops before the first `"outward": true` step or rule-flagged step without `--confirm` with `{stoppedBefore, remaining, preview}` (exit 0); a failing step ends the run with its own error code plus `{step, steps}`; `--dry-run` prints the substituted plan and never touches the browser; see README "Recipes" | confirm | v1 | implemented |
+| `run <recipe>` | `--var key=value` (repeatable), `--var-file key=path` (repeatable; `-` = stdin; 1 MiB cap), `--confirm`, `--dry-run`, `--keep-going` | per-step summary `{ok, total, completed, skipped, steps:[{index,do,status,target?,...}]}`; stops before the first `"outward": true` step or rule-flagged step without `--confirm` with `{stoppedBefore, remaining, preview}` (exit 0); a step with `"approved": true` (only click/follow/submit/press/upload, never together with `outward`) is pre-approved by the recipe author and runs without `--confirm`, `--dry-run` lists such steps in `approved` (and outward ones in `outward`) for review; recipe `wait` steps take `name`/`role`; `--var-file` substitutes the file's contents, not its path (use `--var` for a `file`/`path` value); a failing step ends the run with its own error code plus `{step, steps}`; `--dry-run` prints the substituted plan and never touches the browser; see README "Recipes" | confirm | v1 | implemented |
 
 ## Network
 
@@ -104,7 +105,7 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | Command | Phase |
 |---|---|
 | `trace start\|stop\|export` | v2 |
-| `scroll`, `screenshot` | when a real site needs it |
+| `scroll` | when a real site needs it |
 | download capture in action results | later |
 | `--backend agent-browser` (sessionless pages) | later |
 | `snap --rank` (Laya element classification) | later |

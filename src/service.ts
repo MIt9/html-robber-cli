@@ -65,6 +65,7 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   open: { kind: "read", timeout: 60_000 }, // navigates robber's own tab (or the attached one); no remote state change
   snap: { kind: "read", timeout: 20_000 },
   data: { kind: "read", timeout: 20_000 },
+  shot: { kind: "read", timeout: 20_000 }, // activates robber's tab for the capture, then restores the active one; the PNG is never stored in the queue
   inspect: { kind: "read", timeout: 10_000 },
   follow: { kind: "read", timeout: 60_000 },
   click: { kind: "write", timeout: 30_000 },
@@ -276,7 +277,7 @@ export async function startService(cfg: Cfg) {
         } else safeResult.truncated = false;
       }
       j = q.finish(job.id, job.tool === "netShow" ? responseResult : safeResult,
-        job.tool !== "open" && job.tool !== "snap" && job.tool !== "data" && job.tool !== "netShow");
+        !["open", "snap", "data", "netShow", "shot"].includes(job.tool)); // these results are returned but not kept in queue.db
     } catch (e: any) {
       if (e instanceof CliError && e.code === "HALT") {
         const host = typeof e.extra.host === "string" ? e.extra.host : "";

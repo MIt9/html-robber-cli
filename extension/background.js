@@ -634,6 +634,21 @@ const TOOLS = {
     }
     return { name, bytes: r.result.bytes, data };
   },
+  // PNG of robber's tab: it must be the visible tab of its window, so activate it for the capture and put the previous one back.
+  shot: async () => {
+    const tab = await robberTab();
+    const [prev] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+    const switched = !!prev && prev.id !== tab.id;
+    try {
+      if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
+      if (!tab.active) await new Promise((res) => setTimeout(res, 150)); // let the tab paint
+      return { dataUrl: await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }) };
+    } catch (e) {
+      throw toolError('CANNOT_ACCESS', `cannot capture the tab: ${e?.message ?? e}`);
+    } finally {
+      if (switched) await chrome.tabs.update(prev.id, { active: true }).catch(() => {});
+    }
+  },
   netRecordStart: async ({ filter }) => {
     let tab = await robberTab();
     // An active-tab attach is not in robber's group; Chrome may refuse to attach

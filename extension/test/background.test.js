@@ -629,3 +629,27 @@ test('a failed tool call is kept for the popup, newest first, five at most', asy
   expect(local.robber_problems).toHaveLength(5);
   expect(local.robber_problems[0]).toMatchObject({ tool: 'snap', code: 'NO_TAB' });
 });
+
+test('shot activates robber tab, captures it and restores the previously active tab', async () => {
+  const calls = [];
+  const x = setup({
+    get: async () => ({ id: 7, windowId: 1, active: false }),
+    query: async () => [{ id: 3, windowId: 1, active: true }],
+    update: async (id, p) => { calls.push(['update', id, p]); },
+    captureVisibleTab: async (win, o) => { calls.push(['capture', win, o]); return 'data:image/png;base64,AAAA'; },
+  }, { robber_tabId: 7 });
+  expect(await x.tools.shot()).toEqual({ dataUrl: 'data:image/png;base64,AAAA' });
+  expect(calls).toEqual([['update', 7, { active: true }], ['capture', 1, { format: 'png' }], ['update', 3, { active: true }]]);
+});
+
+test('shot restores the previous tab and reports CANNOT_ACCESS when capture fails', async () => {
+  const calls = [];
+  const x = setup({
+    get: async () => ({ id: 7, windowId: 1, active: false }),
+    query: async () => [{ id: 3, windowId: 1, active: true }],
+    update: async (id) => { calls.push(id); },
+    captureVisibleTab: async () => { throw new Error('minimized'); },
+  }, { robber_tabId: 7 });
+  await expect(x.tools.shot()).rejects.toMatchObject({ code: 'CANNOT_ACCESS' });
+  expect(calls).toEqual([7, 3]);
+});

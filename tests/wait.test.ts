@@ -59,4 +59,22 @@ describe("wait (ticket 10)", () => {
       await svc.stop();
     }
   });
+
+  test("wait --name polls fresh snapshots, optional --role, then --timeout gives TIMEOUT with nearest names", async () => {
+    const svc = await startSvc();
+    try {
+      let polls = 0;
+      await pairedExt(svc, { tools: {
+        snap: () => ({ url: "https://x.test/", links: [], forms: [], elements: polls++ < 2 ? [{ id: "e1", role: "button", name: "Cancel" }] : [{ id: "e1", role: "button", name: "Cancel" }, { id: "e2", role: "textbox", name: "Текст поста" }] }),
+        wait: () => ({ ok: true, matched: ["net-idle"], elapsedMs: 5, url: "https://x.test/" }),
+      } });
+      const ok = await svc.run("wait", "--name", "текст поста", "--role", "textbox", "--timeout", "8000");
+      expect(ok.code).toBe(0); expect(ok.json.matched).toEqual(["name"]); expect(polls).toBe(3);
+      const both = await svc.run("wait", "--net-idle", "--name", "Cancel", "--timeout", "8000");
+      expect(both.json.matched).toEqual(["net-idle", "name"]);
+      const to = await svc.run("wait", "--name", "Cancell now", "--role", "textbox", "--timeout", "600");
+      expect(to.code).toBe(1); expect(to.errJson.error.code).toBe("TIMEOUT"); expect(to.errJson.error.message).toContain("No element named");
+      expect((await svc.run("wait", "--role", "button")).code).toBe(2);
+    } finally { await svc.stop(); }
+  });
 });

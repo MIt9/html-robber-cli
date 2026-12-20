@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { rpc } from "./client";
 import { configCommand, loadCfg } from "./config";
 import { live, serviceCommand } from "./ctl";
 import { doctor } from "./doctor";
-import { usage } from "./errors";
+import { CliError, usage } from "./errors";
 import { extensionCommand, folderState } from "./ext";
 import { updateCommand } from "./update";
 import { doctorProject, initProject, kitEntry, loadProfile, packageProject, writeDocs } from "./kit/scaffold";
 import { maskProfileUrl } from "./kit/profile";
-import { act, KEYS, resolveSel, tool, TEXT_CAP, type ActKind } from "./act";
+import { act, KEYS, resolveSel, tool, waitName, TEXT_CAP, type ActKind } from "./act";
 import { readVars, runRecipe } from "./run";
 import { capability, capabilitySet, capabilitySummary } from "./kit/capabilities";
 
@@ -191,6 +191,22 @@ export const COMMANDS: Record<string, Cmd> = {
       return tool("data", { name: args[0], maxBytes });
     },
   },
+  shot: {
+    description: "Screenshot robber's current tab as a PNG file (briefly makes that tab the active one in its window, then restores the previously active tab)",
+    options: { out: { type: "string", description: "Write the PNG to this path (parent dir is created, file overwritten); default <state dir>/shots/shot-<time>.png. Files are created with mode 600" } },
+    sideEffect: "local", output: "{path, bytes, width, height}; the image is never embedded in the JSON; NO_TAB; CANNOT_ACCESS when the window is minimized or the page cannot be captured",
+    examples: ["robber shot", "robber shot --out /tmp/form.png"],
+    run: async ({ opts }) => {
+      const r: any = await tool("shot", {});
+      const head = "data:image/png;base64,", d = String(r?.dataUrl ?? "");
+      if (!d.startsWith(head)) throw new CliError("EXTENSION_ERROR", "The extension returned no PNG image");
+      const png = Buffer.from(d.slice(head.length), "base64");
+      const path = opts.out !== undefined ? resolvePath(String(opts.out)) : join(loadCfg().dir, "shots", `shot-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      writeFileSync(path, png, { mode: 0o600 });
+      return { path, bytes: png.length, ...(png.length >= 24 && { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }) };
+    },
+  },
   "net record start": {
     description: "Record network requests from robber's current tab",
     options: { filter: { type: "string", description: "Comma-separated request types: xhr,fetch,doc" } },
@@ -241,19 +257,31 @@ export const COMMANDS: Record<string, Cmd> = {
       text: { type: "string", description: "Wait until visible page text contains substring" },
       el: { type: "string", description: "Wait until element id exists and is connected" },
       "net-idle": { type: "boolean", description: "Wait until page finishes loading and resource requests settle" },
+      name: { type: "string", description: "Wait until an element or link with this accessible name exists in a fresh snapshot (same matching as the name selectors: exact, case-insensitive, prefix, substring); sees aria-labels that --text cannot" },
+      role: { type: "string", description: "With --name: only elements with this role (button, textbox, link, ...)" },
       timeout: { type: "string", description: "Timeout in ms (100..595000, default 15000)" },
     },
-    sideEffect: "none", output: "{ok:true, matched, elapsedMs, url}; TIMEOUT on expiry with last observed state",
-    examples: ['robber wait --url "*/dashboard" --net-idle', 'robber wait --text "Order confirmed" --timeout 5000'],
+    sideEffect: "none", output: "{ok:true, matched, elapsedMs, url}; TIMEOUT on expiry with last observed state (for --name: the nearest names)",
+    examples: ['robber wait --url "*/dashboard" --net-idle', 'robber wait --text "Order confirmed" --timeout 5000', 'robber wait --name "Post text" --role textbox --timeout 20000'],
     run: ({ opts }) => {
       const url = typeof opts.url === "string" ? opts.url : undefined;
       const text = typeof opts.text === "string" ? opts.text : undefined;
       const el = typeof opts.el === "string" ? opts.el : undefined;
       const netIdle = !!opts["net-idle"];
-      if (!url && !text && !el && !netIdle) usage("Specify at least one condition (--url, --text, --el, or --net-idle)");
+      const name = typeof opts.name === "string" ? opts.name : undefined, role = typeof opts.role === "string" ? opts.role : undefined;
+      if (role !== undefined && name === undefined) usage("--role needs --name");
+      if (!url && !text && !el && !netIdle && name === undefined) usage("Specify at least one condition (--url, --text, --el, --net-idle, or --name)");
       const timeoutMs = opts.timeout !== undefined ? Number(opts.timeout) : 15000;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 595_000) usage("--timeout must be an integer 100..595000 ms");
-      return rpc("call", { tool: "wait", args: { ...(url && { url }), ...(text && { text }), ...(el && { el }), ...(netIdle && { netIdle }), timeoutMs }, timeoutMs }, live(loadCfg()));
+      const t0 = Date.now();
+      const base = url || text || el || netIdle ? rpc("call", { tool: "wait", args: { ...(url && { url }), ...(text && { text }), ...(el && { el }), ...(netIdle && { netIdle }), timeoutMs }, timeoutMs }, live(loadCfg())) : undefined;
+      if (name === undefined) return base;
+      // --name is polled from here (fresh snapshots) once the other conditions hold, within the same overall timeout
+      return (async () => {
+        const r: any = await base;
+        const { url: at } = await waitName({ name, role }, Math.max(0, timeoutMs - (Date.now() - t0)));
+        return { ok: true, matched: [...(r?.matched ?? []), "name"], elapsedMs: Date.now() - t0, url: at ?? r?.url };
+      })();
     },
   },
   find: {
@@ -366,8 +394,8 @@ export const COMMANDS: Record<string, Cmd> = {
     description: "Run a recipe (JSON list of steps: open, click, fill, type, press, upload, follow, submit, wait, verify) and return a per-step summary",
     args: [{ name: "recipe", description: "Recipe JSON file: {\"steps\":[{\"do\":\"open\",\"url\":\"...\"}, ...]}", required: true }],
     options: {
-      var: { type: "string", multiple: true, description: "key=value for {{key}} in the recipe (repeatable)" },
-      "var-file": { type: "string", multiple: true, description: `key=path (or key=- for stdin): the file's contents (at most ${TEXT_CAP} bytes) become {{key}} (repeatable)` },
+      var: { type: "string", multiple: true, description: "key=value for {{key}} in the recipe (repeatable); use this, not --var-file, to pass a file path (e.g. for a \"file\" field)" },
+      "var-file": { type: "string", multiple: true, description: `key=path (or key=- for stdin): the file's CONTENTS (at most ${TEXT_CAP} bytes), not its path, become {{key}}; so \"file\": \"{{key}}\" would name a file called like the text (repeatable)` },
       confirm: { type: "boolean", description: "Execute steps marked \"outward\": true, and steps the side-effect rules flag (click/follow/submit/press/upload); every other step is unaffected" },
       "dry-run": { type: "boolean", description: "Print the resolved plan (variables substituted, long text truncated) without touching the browser" },
       "keep-going": { type: "boolean", description: "Continue after a failed step (the run still ends with STEPS_FAILED); outward/flagged steps still stop the run without --confirm" },
