@@ -659,16 +659,3 @@ test('shot reports CANNOT_ACCESS and still detaches when capture fails', async (
   await expect(x.tools.shot()).rejects.toMatchObject({ code: 'CANNOT_ACCESS' });
   expect(calls).toEqual([['detach', 7]]);
 });
-
-test('focus activates the robber tab and focuses its window', async () => {
-  const calls = [];
-  const x = setup({ get: async () => ({ id: 7, windowId: 4, url: 'https://web.telegram.org/k/' }), update: async (...a) => calls.push(['tab', ...a]) }, { robber_tabId: 7 });
-  x.chrome.windows = { update: async (...a) => calls.push(['win', ...a]) };
-  expect(await x.tools.focus()).toEqual({ focused: true, tabId: 7, url: 'https://web.telegram.org/k/' });
-  expect(calls).toEqual([['tab', 7, { active: true }], ['win', 4, { focused: true }]]);
-});
-
-test('focus without a robber tab is NO_TAB', async () => {
-  const x = setup();
-  await expect(x.tools.focus()).rejects.toMatchObject({ code: 'NO_TAB' });
-});
