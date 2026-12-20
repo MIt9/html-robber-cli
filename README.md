@@ -1,6 +1,6 @@
 # robber
 
-CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.6.1**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
+CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.6.2**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
 
 `robber` is a local service plus a paired Chrome extension. It opens pages in its own tab group, returns compact snapshots with per-snapshot ids (`e1..`, `f1`), maps plain-language intents to elements, records network traffic, and keeps a redacted site map per host. Actions that may change remote state return a preview until you pass `--confirm`.
 
@@ -58,7 +58,7 @@ A recipe is `{"steps": [ ... ]}`. Every step has `"do"` (`open`, `click`, `follo
 | `wait` | at least one of `url`, `text`, `el`, `netIdle`, or `name` (+ `role`: an element with that name exists in a fresh snapshot, e.g. an aria-label that `text` cannot see); `timeout` (ms) |
 | `verify` | at least one of `contains`, `absentText`, `url`, `el`, or `name` (+ `role`, `nth`: an element with that name exists); a failed check fails the step with `VERIFY_FAILED` |
 
-`robber wait --name <text> [--role <role>]` is the same condition on the command line. `robber shot [--out <path>]` writes a PNG of robber's tab (it briefly activates that tab and restores the previous one; no new permission) and returns `{path, bytes, width, height}`, so an agent can look at a form before publishing.
+`robber wait --name <text> [--role <role>]` is the same condition on the command line. `robber shot [--out <path>]` writes a PNG of robber's tab (it briefly activates that tab and restores the previous one; no new permission) and returns `{path, bytes, width, height}`, so an agent can look at a form before publishing. `robber focus` raises robber's tab and focuses its window (`robber open <url> --focus` does it after load; automatic for web.telegram.org), because some SPAs render nothing while their tab is in the background.
 
 Any step may also carry `"optional": true` (skipped, not failed, when its `name` selector finds nothing; use it to clear stale draft chips) and `"outward": true` (see below). Strings may contain `{{var}}`, filled from `--var key=value` and `--var-file key=path` (file contents; `-` = stdin) in one pass, so a body that contains `{{x}}` is not expanded again. `--var-file` substitutes the file's CONTENTS, not its path: for a `"file": "{{key}}"` field pass the path with `--var key=./path` (a `file` value that contains a newline or is longer than a path fails with "looks like file contents; use --var for a path"). An undefined variable, an unknown field or a wrong type is a `USAGE` error before anything touches the browser. Relative `file`/`path` values resolve against the current directory.
 

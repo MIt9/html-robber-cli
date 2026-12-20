@@ -630,26 +630,45 @@ test('a failed tool call is kept for the popup, newest first, five at most', asy
   expect(local.robber_problems[0]).toMatchObject({ tool: 'snap', code: 'NO_TAB' });
 });
 
-test('shot activates robber tab, captures it and restores the previously active tab', async () => {
+test('shot captures through the debugger without switching tabs and detaches', async () => {
   const calls = [];
   const x = setup({
     get: async () => ({ id: 7, windowId: 1, active: false }),
-    query: async () => [{ id: 3, windowId: 1, active: true }],
-    update: async (id, p) => { calls.push(['update', id, p]); },
-    captureVisibleTab: async (win, o) => { calls.push(['capture', win, o]); return 'data:image/png;base64,AAAA'; },
+    debugger: {
+      onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+      attach: async (t) => { calls.push(['attach', t.tabId]); },
+      sendCommand: async (t, m, p) => { calls.push(['send', t.tabId, m, p]); return { data: 'AAAA' }; },
+      detach: async (t) => { calls.push(['detach', t.tabId]); },
+    },
   }, { robber_tabId: 7 });
   expect(await x.tools.shot()).toEqual({ dataUrl: 'data:image/png;base64,AAAA' });
-  expect(calls).toEqual([['update', 7, { active: true }], ['capture', 1, { format: 'png' }], ['update', 3, { active: true }]]);
+  expect(calls).toEqual([['attach', 7], ['send', 7, 'Page.captureScreenshot', { format: 'png' }], ['detach', 7]]);
 });
 
-test('shot restores the previous tab and reports CANNOT_ACCESS when capture fails', async () => {
+test('shot reports CANNOT_ACCESS and still detaches when capture fails', async () => {
   const calls = [];
   const x = setup({
     get: async () => ({ id: 7, windowId: 1, active: false }),
-    query: async () => [{ id: 3, windowId: 1, active: true }],
-    update: async (id) => { calls.push(id); },
-    captureVisibleTab: async () => { throw new Error('minimized'); },
+    debugger: {
+      onEvent: { addListener() {}, removeListener() {} }, onDetach: { addListener() {}, removeListener() {} },
+      attach: async () => {},
+      sendCommand: async () => { throw new Error('boom'); },
+      detach: async (t) => { calls.push(['detach', t.tabId]); },
+    },
   }, { robber_tabId: 7 });
   await expect(x.tools.shot()).rejects.toMatchObject({ code: 'CANNOT_ACCESS' });
-  expect(calls).toEqual([7, 3]);
+  expect(calls).toEqual([['detach', 7]]);
+});
+
+test('focus activates the robber tab and focuses its window', async () => {
+  const calls = [];
+  const x = setup({ get: async () => ({ id: 7, windowId: 4, url: 'https://web.telegram.org/k/' }), update: async (...a) => calls.push(['tab', ...a]) }, { robber_tabId: 7 });
+  x.chrome.windows = { update: async (...a) => calls.push(['win', ...a]) };
+  expect(await x.tools.focus()).toEqual({ focused: true, tabId: 7, url: 'https://web.telegram.org/k/' });
+  expect(calls).toEqual([['tab', 7, { active: true }], ['win', 4, { focused: true }]]);
+});
+
+test('focus without a robber tab is NO_TAB', async () => {
+  const x = setup();
+  await expect(x.tools.focus()).rejects.toMatchObject({ code: 'NO_TAB' });
 });

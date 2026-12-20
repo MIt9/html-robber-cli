@@ -270,6 +270,15 @@ async function robberTab() {
   return tab;
 }
 
+// Raise a tab: make it the active one in its window and focus that window (some SPAs, e.g. Telegram Web K, render only while visible).
+async function focusTab(id) {
+  const tab = await chrome.tabs.get(id);
+  await chrome.tabs.update(id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+  return { focused: true, tabId: id, url: tab.url };
+}
+const NEEDS_FOCUS = /^https?:\/\/web\.telegram\.org(\/|$)/i;
+
 // Reuse robber's tab while it sits in the robber group (never a tab attached with --tab active); else a new background
 // tab in the focused window, grouped into that window's robber group.
 async function groupTab() {
@@ -569,7 +578,7 @@ async function runAction(action, args) {
 
 const TOOLS = {
   ping: async () => ({ version: VERSION, tabs: (await chrome.tabs.query({})).length }),
-  open: async ({ url, tab: mode, full }) => {
+  open: async ({ url, tab: mode, full, focus }) => {
     if (!/^https?:\/\/[^/]/i.test(String(url ?? ''))) throw toolError('BAD_URL', 'only http(s) urls'); // the CLI checks too
     let tab;
     if (mode === 'active') {
@@ -586,9 +595,11 @@ const TOOLS = {
       throw e;
     }
     if (await wait.promise) throw toolError('NO_TAB', 'the robber tab was closed');
+    if (focus || NEEDS_FOCUS.test(url)) await focusTab(tab.id).catch(() => {}); // best effort; hosts that render only while visible get it automatically
     await new Promise((r) => setTimeout(r, 500)); // let SPAs render
     return snapTab(tab.id, full);
   },
+  focus: async () => focusTab((await robberTab()).id),
   snap: async ({ full }) => snapTab((await robberTab()).id, full),
   data: async ({ name }) => {
     const tab = await robberTab();
@@ -634,19 +645,19 @@ const TOOLS = {
     }
     return { name, bytes: r.result.bytes, data };
   },
-  // PNG of robber's tab: it must be the visible tab of its window, so activate it for the capture and put the previous one back.
+  // PNG of robber's tab through chrome.debugger (Page.captureScreenshot): works on a background tab and needs no extra permission.
   shot: async () => {
     const tab = await robberTab();
-    const [prev] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
-    const switched = !!prev && prev.id !== tab.id;
+    const own = !activeRecordings.has(tab.id);
     try {
-      if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
-      if (!tab.active) await new Promise((res) => setTimeout(res, 150)); // let the tab paint
-      return { dataUrl: await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }) };
+      if (own) await chrome.debugger.attach({ tabId: tab.id }, '1.3');
+      const r = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', { format: 'png' });
+      if (!r?.data) throw new Error('no image data');
+      return { dataUrl: `data:image/png;base64,${r.data}` };
     } catch (e) {
       throw toolError('CANNOT_ACCESS', `cannot capture the tab: ${e?.message ?? e}`);
     } finally {
-      if (switched) await chrome.tabs.update(prev.id, { active: true }).catch(() => {});
+      if (own) await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
     }
   },
   netRecordStart: async ({ filter }) => {
