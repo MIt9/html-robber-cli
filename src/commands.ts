@@ -500,7 +500,7 @@ export const COMMANDS: Record<string, Cmd> = {
     run: () => extensionCommand("reload"),
   },
   "extension pair": {
-    description: "Print a one-time pairing code (10 min, single use) to paste into the robber bridge popup; replaces any earlier pairing",
+    description: "Print a one-time pairing code (10 min, single use) to paste into the robber popup; replaces any earlier pairing",
     sideEffect: "local", output: "{code, expiresAt, paired, steps}", examples: ["robber extension pair"],
     run: () => extensionCommand("pair"),
   },

@@ -128,7 +128,7 @@ export async function updateCommand(checkOnly: boolean): Promise<unknown> {
     const extension = spawnSync(target, ["extension", "install"], { encoding: "utf8", timeout: 30_000, env: process.env });
     const reload = extension.status === 0 ? spawnSync(target, ["extension", "reload"], { encoding: "utf8", timeout: 30_000, env: process.env }) : null;
     return { ...summary, updated: true, backup, extensionRefreshed: extension.status === 0, extensionReloadSent: reload?.status === 0, restartService: true,
-      reloadExtension: reload?.status === 0 ? "Restart the service to use the new CLI version." : "Reload robber bridge in chrome://extensions; restart the service to use the new CLI version." };
+      reloadExtension: reload?.status === 0 ? "Restart the service to use the new CLI version." : "Reload robber in chrome://extensions; restart the service to use the new CLI version." };
   } catch (error) {
     if (error instanceof CliError) throw error;
     fail(`safe update failed: ${String((error as any)?.message ?? error)}`);

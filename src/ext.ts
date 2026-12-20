@@ -110,7 +110,7 @@ export async function extensionCommand(cmd: "install" | "path" | "reload" | "pai
   if (cmd === "pair") {
     const r = await rpc("pair", {}, live(cfg));
     return { ...r, steps: [
-      "In Chrome click the robber bridge icon to open its popup (puzzle piece menu if it is not pinned)",
+      "In Chrome click the robber icon to open its popup (puzzle piece menu if it is not pinned)",
       `Paste the code ${r.code} into "Pairing code" and click Pair`,
       "Check: `robber extension ping` returns the extension version",
     ] };
@@ -129,7 +129,7 @@ export async function extensionCommand(cmd: "install" | "path" | "reload" | "pai
     ] : [
       "Open chrome://extensions in Chrome" + (opened ? " (opened for you)" : ""),
       "Turn on Developer mode (switch in the top right)",
-      r.changed ? `Click Load unpacked and select ${path}` + (clipboard ? " (path is in your clipboard: Cmd+Shift+G, Cmd+V)" : "") + "; if robber bridge is already listed, click its Reload button instead"
+      r.changed ? `Click Load unpacked and select ${path}` + (clipboard ? " (path is in your clipboard: Cmd+Shift+G, Cmd+V)" : "") + "; if robber is already listed, click its Reload button instead"
         : `Already loaded from ${path}? Nothing changed. Otherwise click Load unpacked and select it`,
       ...(reloaded.error ? [`Automatic reload failed: ${reloaded.error}`] : []),
       "Check: `robber doctor` shows the extension connected",

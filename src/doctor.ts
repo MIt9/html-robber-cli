@@ -40,11 +40,11 @@ export async function doctor() {
   add("paired", !!st.paired && !!st.authenticated,
     !st.running ? "service down" : !st.paired ? "service has no pairing secret" : !st.connected ? "secret present; extension not connected"
       : st.authenticated ? "extension authenticated by challenge-response" : `extension ${st.auth === "failed" ? "failed authentication" : "not paired"}`,
-    st.running ? "Run `robber extension pair` and paste the code into the robber bridge popup." : "Run `robber service start`, then `robber extension pair`.");
+    st.running ? "Run `robber extension pair` and paste the code into the robber popup." : "Run `robber service start`, then `robber extension pair`.");
 
   const f = folderState(cfg.dir);
   add("extension files", f.upToDate, f.installed ? `${f.path}: ${f.version}, bundled ${f.bundledVersion}${f.upToDate ? ", identical" : ", differs"}` : `${f.path} not installed: run \`robber extension install\``,
-    "Run `robber extension install` (it asks the extension to reload itself); if that fails, click Reload on robber bridge in chrome://extensions.");
+    "Run `robber extension install` (it asks the extension to reload itself); if that fails, click Reload on robber in chrome://extensions.");
 
   const chrome = CHROME_APPS.find((p) => existsSync(p));
   add("chrome", !!chrome, chrome ?? "Google Chrome.app not in /Applications or ~/Applications", "Install Google Chrome.");

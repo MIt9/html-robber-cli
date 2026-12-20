@@ -53,7 +53,7 @@ const VIEWS: Record<string, (v: any) => string> = {
        `Extension: ${!s.connected ? `not connected (expected id ${s.expectedExtensionId ?? "?"})`
          : s.compatible ? (s.authenticated ? `connected and paired (v${s.extension}, id ${s.extensionId ?? "?"})`
            : s.auth === "failed" ? `connected, auth failed (wrong or revoked secret). Pair again: \`robber extension pair\`.`
-           : `connected, not paired. Run \`robber extension pair\` and paste the code into the robber bridge popup.`)
+           : `connected, not paired. Run \`robber extension pair\` and paste the code into the robber popup.`)
          : `connected but rejected: version mismatch, extension v${s.extension ?? "?"} vs service v${s.version} (same major.minor required). Run \`robber extension install\`, then \`robber extension reload\`.`}`,
        ...(s.queue ? [`Queue: ${Object.entries(s.queue).map(([k, n]) => `${n} ${k}`).join(", ") || "empty"}`] : []),
        ...(s.halt ? [`HALTED: ${s.halt.reason} (run \`robber service resume\`)`] : []),

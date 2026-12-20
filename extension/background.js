@@ -1,4 +1,4 @@
-// robber bridge: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
+// robber: classic MV3 service worker. Connects to the local robber service over ws://127.0.0.1:<port>/ext.
 // Handshake, pairing and the "run nothing for an unproven service" gate live in protocol.js (unit-tested).
 importScripts('protocol.js', 'snapshot.js', 'actions.js', 'halt.js', 'wait.js', 'kit.js');
 
@@ -923,7 +923,7 @@ async function connect() {
       if (fx.send) sock.send(JSON.stringify(fx.send));
       if (fx.reload) return chrome.runtime.reload();
       if (fx.run) tools.push(sock, fx.run);
-    }).catch((e) => console.error('robber bridge:', e));
+    }).catch((e) => console.error('robber:', e));
   };
   sock.onclose = () => {
     tools.drop(sock); // closed or revoked (unpair closes it): its waiting calls never run

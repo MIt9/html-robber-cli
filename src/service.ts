@@ -337,9 +337,9 @@ export async function startService(cfg: Cfg) {
   };
   function notReady() {
     const d = (ext ?? shown)?.data;
-    if (!d?.hello) return new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber bridge enabled (`robber extension install` shows how), check the port in its popup, then pair it: `robber extension pair`.");
+    if (!d?.hello) return new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber enabled (`robber extension install` shows how), check the port in its popup, then pair it: `robber extension pair`.");
     if (!d.ok) return new CliError("VERSION_MISMATCH", `Extension v${d.version ?? "?"} does not match service v${VERSION} (same major.minor required).`, "Run `robber extension install`, then `robber extension reload`.");
-    return new CliError("NOT_CONNECTED", d.auth === "failed" ? "Extension failed authentication." : "Extension connected but not paired.", "Run `robber extension pair` and paste the code into the robber bridge popup.");
+    return new CliError("NOT_CONNECTED", d.auth === "failed" ? "Extension failed authentication." : "Extension connected but not paired.", "Run `robber extension pair` and paste the code into the robber popup.");
   }
   const jobId = (p: any) => { const n = Number(p.id); if (!Number.isInteger(n) || n < 1) throw new CliError("USAGE", "Job id must be a positive integer"); return n; };
   const found = (id: number) => q.get(id) ?? (() => { throw new CliError("NOT_FOUND", `No job ${id}.`, "See `robber queue list`."); })();
@@ -370,8 +370,8 @@ export async function startService(cfg: Cfg) {
       const rejected = secret ? [...peers].filter((p) => p.data.hello && !p.data.ok && p.data.ne) : [];
       const to = ext ? [ext] : rejected;
       if (!to.length) {
-        if (!shown?.data.hello) throw new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber bridge enabled (`robber extension install` shows how) and check the port in its popup matches `robber service status`.");
-        throw new CliError("NOT_CONNECTED", "Extension connected but not paired: it would ignore reload.", "Run `robber extension pair` and paste the code into the robber bridge popup, or click Reload in chrome://extensions.");
+        if (!shown?.data.hello) throw new CliError("NOT_CONNECTED", "Extension not connected.", "Open Chrome with robber enabled (`robber extension install` shows how) and check the port in its popup matches `robber service status`.");
+        throw new CliError("NOT_CONNECTED", "Extension connected but not paired: it would ignore reload.", "Run `robber extension pair` and paste the code into the robber popup, or click Reload in chrome://extensions.");
       }
       for (const ws of to) send(ws, { type: "reload" });
       return { sent: true, to: ext ? "paired" : "version-rejected" };

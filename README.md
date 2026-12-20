@@ -1,6 +1,6 @@
 # robber
 
-CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.6.2**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
+CLI-driven browser reconnaissance through the user's real Chrome session. Version **0.7.0**. Release readiness and what is live-verified: [STATUS.md](STATUS.md).
 
 `robber` is a local service plus a paired Chrome extension. It opens pages in its own tab group, returns compact snapshots with per-snapshot ids (`e1..`, `f1`), maps plain-language intents to elements, records network traffic, and keeps a redacted site map per host. Actions that may change remote state return a preview until you pass `--confirm`.
 
@@ -102,6 +102,10 @@ robber kit mask 'https://host:2083/cpsess123/x?post_login=42'
 A profile declares hosts, session pattern, sensitive keys, tool allowlist, selectors and side-effect rules — domain data stays in JSON, not in the bridge. Use `session tabs/select/check`, `inventory`, `table show`, `form inspect`, `verify`, `doctor live` and `trace export` for live recon; mark a capability live-verified only with recorded evidence. See `robber help kit --json` and [COMMANDS.md](COMMANDS.md).
 
 Details: [INSTALL.md](INSTALL.md) (install/update) and [COMMANDS.md](COMMANDS.md) (full command table, error codes).
+
+## Agent skill
+
+`skills/robber-usage/SKILL.md` teaches an AI agent to drive robber (health check, name selectors, recipes, the `--confirm` rule). Install: `mkdir -p ~/.claude/skills && cp -r skills/robber-usage ~/.claude/skills/`.
 
 ## Development
 
