@@ -25,6 +25,45 @@ Element ids come from the **latest** `snap` and are reassigned on every snapshot
 
 Output is readable text in a terminal and JSON when piped. Force it with `--json` / `--text` or `ROBBER_CLI_FORMAT=json|text`. `robber help <command>` (or `<command> --help`, add `--json`) documents every command; `robber --help --json` lists them all.
 
+## Name selectors, text from files, recipes
+
+Ids change with every snapshot. `click`, `follow`, `submit`, `fill`, `type`, `press` and `upload` therefore also take `--name <text>` (optionally `--role <role>` and `--nth <N>`): robber snapshots the page itself and picks the element (exact name, then case-insensitive, then prefix, then substring), so there is no `STALE_REF` round trip. Several matches without `--nth` fail with `AMBIGUOUS_TARGET` and list the candidates; no match fails with `NOT_FOUND` and the nearest names. Ids work exactly as before.
+
+```sh
+robber fill --name Title "My post"
+robber fill --name Body --file article.md        # or: cat article.md | robber fill --name Body -
+robber type --name Tags "robot,cli,"
+robber click --name "Add tag" --role button --nth 2
+```
+
+`fill` and `type` read long text from `--file <path>` or `-` (stdin); the cap is 1 MiB. `type` still rejects control characters and newlines (one trailing line break of a file is dropped).
+
+`robber run <recipe.json>` runs a whole flow and returns one summary per step:
+
+```sh
+robber run examples/fill-form.json --var url=https://example.com/contact --var name=Alice --var email=alice@example.com --var-file message=./message.txt --dry-run
+robber run examples/fill-form.json --var url=https://example.com/contact --var name=Alice --var email=alice@example.com --var-file message=./message.txt
+```
+
+A recipe is `{"steps": [ ... ]}`. Every step has `"do"` (`open`, `click`, `follow`, `submit`, `fill`, `type`, `press`, `upload`, `wait`, `verify`) and its fields:
+
+| do | fields |
+|---|---|
+| `open` | `url`, `tab` (`"active"`) |
+| `click`, `follow`, `submit` | `name` (+ `role`, `nth`) or `id` |
+| `fill` | selector, plus exactly one of `text` or `file` (path) |
+| `type` | selector, exactly one of `text` / `file`, `delay`, `synthetic` |
+| `press` | `key`, `synthetic`, optional selector (default: the focused element) |
+| `upload` | selector, `path` (string or list of strings) |
+| `wait` | at least one of `url`, `text`, `el`, `netIdle`; `timeout` (ms) |
+| `verify` | at least one of `contains`, `absentText`, `url`, `el`, or `name` (+ `role`, `nth`: an element with that name exists); a failed check fails the step with `VERIFY_FAILED` |
+
+Any step may also carry `"optional": true` (skipped, not failed, when its `name` selector finds nothing; use it to clear stale draft chips) and `"outward": true` (see below). Strings may contain `{{var}}`, filled from `--var key=value` and `--var-file key=path` (file contents; `-` = stdin) in one pass, so a body that contains `{{x}}` is not expanded again. An undefined variable, an unknown field or a wrong type is a `USAGE` error before anything touches the browser. Relative `file`/`path` values resolve against the current directory.
+
+Safety: `--confirm` on `run` is the only thing that unlocks side effects, and it unlocks only two kinds of step: steps marked `"outward": true` and steps the side-effect rules flag (`click`/`follow`/`submit`/`press` on something flagged, and every `upload`, which previews by design). Without `--confirm` the run executes everything before such a step, stops, and returns `{"stoppedBefore": <index, 0-based>, "preview": {...}, "remaining": <steps not run, including that one>}` with exit 0; nothing about the stopped step is sent. With `--confirm` those steps run too; all other steps behave the same either way. The first failing step ends the run with that step's error code and `{step, steps}` in the error JSON (`--keep-going` continues and ends with `STEPS_FAILED`). `--dry-run` prints the substituted plan (long text clipped, `file` sizes shown) without contacting the browser.
+
+[examples/fill-form.json](examples/fill-form.json) fills a contact form and stops before the outward submit step.
+
 ## Safety and redaction
 
 - Network results are redacted by default: secret headers, cookies, query values, tokens, numeric user ids in paths, and cPanel `cpsess...` sessions. `net show --raw` is for one command only and is never stored.

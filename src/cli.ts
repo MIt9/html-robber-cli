@@ -21,7 +21,7 @@ async function main(argv: string[], json: boolean): Promise<{ key: string; value
   const cmd = COMMANDS[r.key]!;
   let parsed;
   try {
-    parsed = parseArgs({ args: r.rest, options: Object.fromEntries(Object.entries(cmd.options ?? {}).map(([n, o]) => [n, { type: o.type, ...(o.default !== undefined && { default: o.default }) }])), allowPositionals: true, strict: true });
+    parsed = parseArgs({ args: r.rest, options: Object.fromEntries(Object.entries(cmd.options ?? {}).map(([n, o]) => [n, { type: o.type, ...(o.multiple && { multiple: true }), ...(o.default !== undefined && { default: o.default }) }])), allowPositionals: true, strict: true });
   } catch (e: any) { return usage(e.message, `Run \`robber ${r.key} --help\`.`); }
   const spec = cmd.args ?? [];
   const min = spec.filter((a) => a.required).length, variadic = spec.some((a) => a.variadic);

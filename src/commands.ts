@@ -10,10 +10,12 @@ import { extensionCommand, folderState } from "./ext";
 import { updateCommand } from "./update";
 import { doctorProject, initProject, kitEntry, loadProfile, packageProject, writeDocs } from "./kit/scaffold";
 import { maskProfileUrl } from "./kit/profile";
+import { act, KEYS, resolveSel, tool, TEXT_CAP, type ActKind } from "./act";
+import { readVars, runRecipe } from "./run";
 import { capability, capabilitySet, capabilitySummary } from "./kit/capabilities";
 
 // One table drives dispatch, --help, --help --json, argument validation and the COMMANDS.md parity test.
-export type Opt = { type: "string" | "boolean"; description: string; values?: readonly string[]; default?: string | boolean };
+export type Opt = { type: "string" | "boolean"; multiple?: boolean; description: string; values?: readonly string[]; default?: string | boolean };
 export type Arg = { name: string; description: string; required?: boolean; variadic?: boolean };
 export type Ctx = { args: string[]; opts: Record<string, unknown> };
 export type Cmd = {
@@ -31,7 +33,6 @@ const KEY_ARG: Arg = { name: "key", description: "Config key (port, laya.thresho
 const ID_ARG: Arg = { name: "id", description: "Job id (from `robber queue list`)", required: true };
 const STATES = ["queued", "running", "done", "failed", "cancelled", "unverified"] as const;
 const queue = (p: object) => rpc("queue", p, live(loadCfg())); // the running port, even after `config set port`
-const tool = (name: string, args: object) => rpc("call", { tool: name, args }, live(loadCfg()));
 const withExtFolder = async (s: any) => {
   const extensionInstalled = folderState(loadCfg().dir).installed;
   return { ...s, extensionInstalled, ...(!extensionInstalled && { extensionInstallHint: "Run `robber extension install`." }) };
@@ -123,14 +124,38 @@ const PROFILE_OPT: Opt = { type: "string", description: "Site profile JSON (defa
 const profileOf = (opts: Record<string, unknown>) => loadProfile(typeof opts.profile === "string" ? opts.profile : undefined);
 const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effect rules flag this action (otherwise returns a preview)" };
 const SYNTHETIC: Opt = { type: "boolean", description: "Send synthetic DOM key events instead of trusted debugger events (no debugger banner; some sites ignore untrusted keys)" };
-const KEYS = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Space"];
-const canonKey = (k: string) => {
-  if (Array.from(k).length === 1 && k >= " " && k !== "\x7f") return k === " " ? "Space" : k;
-  const l = k.toLowerCase(), name = KEYS.find((n) => n.toLowerCase() === l) ?? (l === "esc" ? "Escape" : l === "return" ? "Enter" : undefined);
-  return name ?? usage(`Unknown key ${JSON.stringify(k)}`, `Use ${KEYS.join(", ")} or one printable character`);
-};
 const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
 const SUBMIT_ARG: Arg = { name: "id", description: "Form id (f1) or element id inside a form (e.g. e1)", required: true };
+// Name selector: instead of an id, resolve an element by its name in a fresh snapshot (no STALE_REF round trip).
+const OPT_EL_ARG: Arg = { ...EL_ARG, description: "Element or link id from the latest snapshot (e.g. e1); omit when using --name", required: false };
+const OPT_SUBMIT_ARG: Arg = { ...SUBMIT_ARG, description: "Form id (f1) or element id inside a form (e.g. e1); omit when using --name", required: false };
+const SEL_OPTS: Record<string, Opt> = {
+  name: { type: "string", description: "Select by accessible name instead of an id: exact, then case-insensitive, then prefix, then substring; resolved against a fresh snapshot" },
+  role: { type: "string", description: "With --name: only elements with this role (button, textbox, link, ...)" },
+  nth: { type: "string", description: "With --name: pick the Nth match (1 = first) when several match; otherwise AMBIGUOUS_TARGET lists them" },
+};
+const FILE_OPT: Opt = { type: "string", description: `Read the text from this file (or - for stdin) instead of the argument; at most ${TEXT_CAP} bytes (1 MiB)` };
+function selOf(args: string[], opts: Record<string, unknown>) {
+  const name = typeof opts.name === "string" ? opts.name : undefined;
+  if (name === undefined) {
+    if (opts.role !== undefined || opts.nth !== undefined) usage("--role and --nth need --name");
+    return { sel: { id: args[0] }, rest: args.slice(1) };
+  }
+  const nth = opts.nth === undefined ? undefined : Number(opts.nth);
+  if (nth !== undefined && (!Number.isInteger(nth) || nth < 1)) usage("--nth must be a positive integer (1 = first match)");
+  return { sel: { name, ...(typeof opts.role === "string" && { role: opts.role }), ...(nth !== undefined && { nth }) }, rest: args };
+}
+const idOnly = (kind: ActKind) => ({ args, opts }: Ctx) => {
+  const { sel, rest } = selOf(args, opts);
+  if (rest.length) usage("Pass an element id or --name, not both");
+  return act(kind, { ...sel, confirm: !!opts.confirm, snap: !!opts.snap });
+};
+// fill/type text: the argument, `-` (stdin) or --file <path>
+function textOf(rest: string[], opts: Record<string, unknown>): { text?: string; file?: string } {
+  if (opts.file !== undefined) { if (rest.length) usage("Give the text or --file, not both"); return { file: String(opts.file) }; }
+  if (rest.length !== 1) usage("Expected exactly one text argument, or --file <path>, or - for stdin");
+  return rest[0] === "-" ? { file: "-" } : { text: rest[0] };
+}
 
 const SNAP_OUT = "{title, url, text, textLength, truncated?, nextTextFrom? (when truncated), elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], embedded:[{name, bytes}], omitted?}; elements/links inside fixed-position overlays or dialogs carry overlay:true";
 const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; {preview:true, ...} when flagged without --confirm; or full snapshot with --snap; STALE_REF (exit 5)";
@@ -244,45 +269,52 @@ export const COMMANDS: Record<string, Cmd> = {
   },
   follow: {
     description: "Follow a link from the latest snapshot by its id and return what changed (previews if flagged unless --confirm)",
-    args: [EL_ARG],
-    options: { confirm: CONFIRM, snap: SNAP_FLAG },
-    sideEffect: "nav", output: DIFF_OUT,
-    examples: ["robber follow e3", "robber follow e3 --confirm", "robber follow e3 --snap"],
-    run: ({ args, opts }) => tool("follow", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
+    args: [OPT_EL_ARG],
+    options: { ...SEL_OPTS, confirm: CONFIRM, snap: SNAP_FLAG },
+    sideEffect: "nav", output: DIFF_OUT + "; AMBIGUOUS_TARGET / NOT_FOUND with candidates for --name",
+    examples: ["robber follow e3", "robber follow e3 --confirm", "robber follow e3 --snap", 'robber follow --name "Pricing"'],
+    run: idOnly("follow"),
   },
   click: {
     description: "Click an interactive element from the latest snapshot by its id (previews if flagged unless --confirm)",
-    args: [EL_ARG],
-    options: { confirm: CONFIRM, snap: SNAP_FLAG },
-    sideEffect: "confirm", output: DIFF_OUT,
-    examples: ["robber click e2", "robber click e2 --confirm", "robber click e2 --snap"],
-    run: ({ args, opts }) => tool("click", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
+    args: [OPT_EL_ARG],
+    options: { ...SEL_OPTS, confirm: CONFIRM, snap: SNAP_FLAG },
+    sideEffect: "confirm", output: DIFF_OUT + "; AMBIGUOUS_TARGET / NOT_FOUND with candidates for --name",
+    examples: ["robber click e2", "robber click e2 --confirm", "robber click e2 --snap", 'robber click --name "Add tag" --role button', 'robber click --name "Delete" --nth 2'],
+    run: idOnly("click"),
   },
   fill: {
     description: "Set an input, textarea, select or contenteditable value by its snapshot id and fire input/change events",
-    args: [EL_ARG, { name: "text", description: "Value or option text/value to set", required: true }],
-    options: { snap: SNAP_FLAG },
-    sideEffect: "none", output: DIFF_OUT,
-    examples: ['robber fill e1 "alice@example.com"', 'robber fill e1 "hello" --snap'],
-    run: ({ args, opts }) => tool("fill", { id: args[0]!, text: args[1]!, snap: !!opts.snap }),
+    args: [OPT_EL_ARG, { name: "text", description: "Value or option text/value to set; `-` reads it from stdin", required: false }],
+    options: { ...SEL_OPTS, file: FILE_OPT, snap: SNAP_FLAG },
+    sideEffect: "none", output: DIFF_OUT + "; AMBIGUOUS_TARGET / NOT_FOUND with candidates for --name",
+    examples: ['robber fill e1 "alice@example.com"', 'robber fill e1 "hello" --snap', 'robber fill --name Title "My post"', 'robber fill --name Body --file article.md', "cat article.md | robber fill --name Body -"],
+    run: ({ args, opts }) => {
+      const { sel, rest } = selOf(args, opts);
+      return act("fill", { ...sel, ...textOf(rest, opts), snap: !!opts.snap });
+    },
   },
   press: {
     description: "Press a key (Enter, Tab, Escape, Backspace, Delete, Arrow keys, Home, End, Space or one character such as ,) on an element or the focused one; trusted key events when the debugger can attach (previews Enter/Space that would activate something flagged unless --confirm)",
-    args: [{ name: "key", description: `One of ${KEYS.join(", ")} (case-insensitive; esc, return accepted) or a single printable character`, required: true }, { name: "id", description: "Element id from the latest snapshot to focus first (default: the focused element)" }],
-    options: { confirm: CONFIRM, snap: SNAP_FLAG, synthetic: SYNTHETIC },
+    args: [{ name: "key", description: `One of ${KEYS.join(", ")} (case-insensitive; esc, return accepted) or a single printable character`, required: true }, { name: "id", description: "Element id from the latest snapshot to focus first (default: the focused element); or use --name" }],
+    options: { ...SEL_OPTS, confirm: CONFIRM, snap: SNAP_FLAG, synthetic: SYNTHETIC },
     sideEffect: "confirm", output: DIFF_OUT + "; {input:'trusted'|'synthetic'} added to the diff",
-    examples: ["robber press Enter e4", "robber press , e4", "robber press ArrowDown e4", "robber press Enter e4 --confirm"],
-    run: ({ args, opts }) => tool("press", { key: canonKey(args[0]!), ...(args[1] !== undefined && { id: args[1] }), confirm: !!opts.confirm, snap: !!opts.snap, synthetic: !!opts.synthetic }),
+    examples: ["robber press Enter e4", "robber press , e4", "robber press ArrowDown e4", "robber press Enter e4 --confirm", 'robber press , --name Tags'],
+    run: ({ args, opts }) => {
+      const { sel, rest } = selOf(args.slice(1), opts);
+      if (rest.length) usage("Pass an element id or --name, not both");
+      return act("press", { ...sel, key: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap, synthetic: !!opts.synthetic });
+    },
   },
   type: {
     description: "Type text into an element key by key (keydown/keypress/input/keyup per character, a comma is a real comma keystroke) so comboboxes and autocompletes react; appends at the caret, unlike fill",
-    args: [EL_ARG, { name: "text", description: "Text to type (no newlines or control characters: use `press Enter`)", required: true }],
-    options: { delay: { type: "string", description: "Milliseconds between keystrokes (default 5)" }, snap: SNAP_FLAG, synthetic: SYNTHETIC },
+    args: [OPT_EL_ARG, { name: "text", description: "Text to type (no newlines or control characters: use `press Enter`); `-` reads it from stdin", required: false }],
+    options: { ...SEL_OPTS, file: FILE_OPT, delay: { type: "string", description: "Milliseconds between keystrokes (default 5)" }, snap: SNAP_FLAG, synthetic: SYNTHETIC },
     sideEffect: "none", output: DIFF_OUT + "; {input:'trusted'|'synthetic'} added to the diff",
-    examples: ['robber type e4 "robot,cli,"', 'robber type e4 "react" --delay 20'],
+    examples: ['robber type e4 "robot,cli,"', 'robber type e4 "react" --delay 20', 'robber type --name Tags "robot,cli,"', "robber type --name Tags --file tags.txt"],
     run: ({ args, opts }) => {
-      if (/[\u0000-\u001f\u007f]/.test(args[1]!)) usage("type takes printable characters only", "Use `robber press Enter|Tab ...` for control keys");
-      return tool("type", { id: args[0]!, text: args[1]!, delay: nonNeg(opts, "delay") ?? 5, snap: !!opts.snap, synthetic: !!opts.synthetic });
+      const { sel, rest } = selOf(args, opts);
+      return act("type", { ...sel, ...textOf(rest, opts), delay: nonNeg(opts, "delay"), snap: !!opts.snap, synthetic: !!opts.synthetic });
     },
   },
   "form fill": {
@@ -308,23 +340,45 @@ export const COMMANDS: Record<string, Cmd> = {
   },
   submit: {
     description: "Submit a form by form id (f1) or element id (previews if flagged unless --confirm)",
-    args: [SUBMIT_ARG],
-    options: { confirm: CONFIRM, snap: SNAP_FLAG },
-    sideEffect: "confirm", output: DIFF_OUT,
-    examples: ["robber submit f1", "robber submit f1 --confirm", "robber submit f1 --confirm --snap"],
-    run: ({ args, opts }) => tool("submit", { id: args[0]!, confirm: !!opts.confirm, snap: !!opts.snap }),
+    args: [OPT_SUBMIT_ARG],
+    options: { ...SEL_OPTS, confirm: CONFIRM, snap: SNAP_FLAG },
+    sideEffect: "confirm", output: DIFF_OUT + "; AMBIGUOUS_TARGET / NOT_FOUND with candidates for --name",
+    examples: ["robber submit f1", "robber submit f1 --confirm", "robber submit f1 --confirm --snap", 'robber submit --name "Create account" --role button'],
+    run: idOnly("submit"),
   },
   upload: {
     description: "Attach local files to a file input by snapshot id (previews unless --confirm)",
-    args: [EL_ARG, { name: "path", description: "Local file path(s) to upload", required: true, variadic: true }],
+    args: [OPT_EL_ARG, { name: "path", description: "Local file path(s) to upload (with --name, every argument is a path)", required: true, variadic: true }],
     options: {
+      ...SEL_OPTS,
       debugger: { type: "boolean", description: "Use chrome.debugger DOM.setFileInputFiles fallback" },
       confirm: CONFIRM,
       snap: SNAP_FLAG,
     },
     sideEffect: "confirm", output: "{preview:true, files} without --confirm; diff with --confirm; NOT_FOUND / UPLOAD_TOO_LARGE",
-    examples: ["robber upload e1 ./avatar.png", "robber upload e1 ./avatar.png --confirm"],
-    run: ({ args, opts }) => rpc("upload", { id: args[0]!, paths: args.slice(1).map((p) => resolvePath(p)), debugger: !!opts.debugger, confirm: !!opts.confirm, snap: !!opts.snap }, live(loadCfg())),
+    examples: ["robber upload e1 ./avatar.png", "robber upload e1 ./avatar.png --confirm", 'robber upload --name "Cover image" ./cover.png --confirm'],
+    run: ({ args, opts }) => {
+      const { sel, rest } = selOf(args, opts);
+      return act("upload", { ...sel, paths: rest, debugger: !!opts.debugger, confirm: !!opts.confirm, snap: !!opts.snap });
+    },
+  },
+  run: {
+    description: "Run a recipe (JSON list of steps: open, click, fill, type, press, upload, follow, submit, wait, verify) and return a per-step summary",
+    args: [{ name: "recipe", description: "Recipe JSON file: {\"steps\":[{\"do\":\"open\",\"url\":\"...\"}, ...]}", required: true }],
+    options: {
+      var: { type: "string", multiple: true, description: "key=value for {{key}} in the recipe (repeatable)" },
+      "var-file": { type: "string", multiple: true, description: `key=path (or key=- for stdin): the file's contents (at most ${TEXT_CAP} bytes) become {{key}} (repeatable)` },
+      confirm: { type: "boolean", description: "Execute steps marked \"outward\": true, and steps the side-effect rules flag (click/follow/submit/press/upload); every other step is unaffected" },
+      "dry-run": { type: "boolean", description: "Print the resolved plan (variables substituted, long text truncated) without touching the browser" },
+      "keep-going": { type: "boolean", description: "Continue after a failed step (the run still ends with STEPS_FAILED); outward/flagged steps still stop the run without --confirm" },
+    },
+    sideEffect: "confirm",
+    output: "{ok, recipe, total, completed, skipped, steps:[{index, do, status:'ok'|'skipped'|'failed', target?, url?, ...}]}; stopped before an outward or rule-flagged step without --confirm: adds {stoppedBefore:<index>, remaining:<steps not run, including that one>, preview}, exit 0; a failing step ends the run with that step's error code plus {step, steps}; --dry-run: {dryRun:true, steps}",
+    examples: ["robber run examples/fill-form.json --var url=https://example.com/contact --var name=Alice --dry-run", "robber run examples/fill-form.json --var url=https://example.com/contact --var name=Alice --var-file message=./message.txt", "robber run publish.json --var-file body=article.md --confirm"],
+    run: async ({ args, opts }) => runRecipe(args[0]!, {
+      vars: await readVars(opts.var as string[] | undefined, opts["var-file"] as string[] | undefined),
+      confirm: !!opts.confirm, dryRun: !!opts["dry-run"], keepGoing: !!opts["keep-going"],
+    }, { act, resolve: resolveSel, exec: (key, a, o) => COMMANDS[key]!.run({ args: a, opts: o }) as Promise<any> }),
   },
   "service start": {
     description: "Start the local service in the background (no-op if already running)",

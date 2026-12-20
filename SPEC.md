@@ -145,6 +145,7 @@ robber (CLI) --HTTP+token--> local service --WebSocket /ext--> Chrome MV3 extens
   persists the halt for that host only (`open` of it is refused, other hosts keep working) until "Solved,
   resume" in the popup or `robber service resume`. The blocked tab is left for the user; the next `open`
   takes a new tab. Without a known host everything halts until `robber service resume`.
+- **Name selectors**: element actions accept `--name/--role/--nth` instead of an id; the CLI snapshots and resolves (exact, case-insensitive, prefix, substring), `AMBIGUOUS_TARGET` / `NOT_FOUND` otherwise. `robber run <recipe.json>` chains steps; `--confirm` unlocks only steps marked `outward` or flagged by the rules above.
 - Interrupted side-effect job → `unverified`, never auto-retried.
 
 ## Forms

@@ -1,0 +1,13 @@
+{
+  "description": "Fill a contact form and stop before submitting. Run with: robber run examples/fill-form.json --var url=https://example.com/contact --var name=Alice --var email=alice@example.com --var-file message=./message.txt",
+  "steps": [
+    { "do": "open", "url": "{{url}}" },
+    { "do": "click", "name": "Accept cookies", "optional": true },
+    { "do": "fill", "name": "Name", "text": "{{name}}" },
+    { "do": "fill", "name": "Email", "text": "{{email}}" },
+    { "do": "fill", "name": "Message", "text": "{{message}}" },
+    { "do": "verify", "name": "Message" },
+    { "do": "click", "name": "Send", "role": "button", "outward": true },
+    { "do": "wait", "text": "Thank you", "timeout": 10000 }
+  ]
+}

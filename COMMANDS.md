@@ -6,6 +6,8 @@ when rules flag a side effect).
 
 Global flags: `--json`, `--text`, `--version`, `--snap` (actions: full snapshot instead of diff).
 
+Name selectors: `click`, `follow`, `submit`, `fill`, `type`, `press` and `upload` accept `--name <text>` (+ `--role <role>`, `--nth <N>`) in place of an id. The command takes a fresh snapshot, picks the element (exact name, then case-insensitive equal, then case-insensitive prefix, then substring; first non-empty tier wins) and acts on it, so ids never go stale. Several matches without `--nth` fail with `AMBIGUOUS_TARGET` (candidates with id, role, name); no match fails with `NOT_FOUND` and the nearest names. `--nth` counts from 1 in snapshot order. `follow` matches links only; `click` matches elements and links; the others match elements.
+
 Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel `cpsess...` sessions are masked; `net show --raw` is transient and never stored.
 
 ## Recon
@@ -24,14 +26,15 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 
 | Command | Args / flags | Result | Side effect | Phase | Status |
 |---|---|---|---|---|---|
-| `follow <id>` | `--confirm`, `--snap` | diff (new url + changes), or preview if flagged | nav | v1 | implemented |
-| `click <id>` | `--confirm`, `--snap` | diff, or preview if flagged | confirm | v1 | implemented |
-| `fill <id> <text>` | `--snap` | diff (value, validation messages) | none (no submit) | v1 | implemented |
-| `press <key> [<id>]` | `--confirm`, `--snap`, `--synthetic` | diff plus `input:"trusted"\|"synthetic"`; key = Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, Space or one printable character (e.g. `,`); with an id it focuses that element first, otherwise it presses on the focused one; trusted `chrome.debugger` key events (falls back to synthetic DOM events when the debugger cannot attach); Enter/Space that would submit a non-GET form or activate a flagged button/link previews unless `--confirm` | confirm | v1 | implemented |
-| `type <id> <text>` | `--delay <ms>` (default 5), `--snap`, `--synthetic` | diff plus `input`; types the text at the caret key by key (a `,` is a real comma keystroke), unlike `fill` which sets the value; no newlines or control characters (use `press`) | none (no Enter) | v1 | implemented |
+| `follow <id>` | `--name`/`--role`/`--nth`, `--confirm`, `--snap` | diff (new url + changes), or preview if flagged | nav | v1 | implemented |
+| `click <id>` | `--name`/`--role`/`--nth`, `--confirm`, `--snap` | diff, or preview if flagged | confirm | v1 | implemented |
+| `fill <id> <text>` | `--name`/`--role`/`--nth`, `--file <path>`, `--snap`; text `-` or `--file -` reads stdin; file/stdin text is capped at 1 MiB (`USAGE` above that), a literal text of just `-` therefore means stdin | diff (value, validation messages) | none (no submit) | v1 | implemented |
+| `press <key> [<id>]` | `--name`/`--role`/`--nth` (instead of the id), `--confirm`, `--snap`, `--synthetic` | diff plus `input:"trusted"\|"synthetic"`; key = Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, Space or one printable character (e.g. `,`); with an id it focuses that element first, otherwise it presses on the focused one; trusted `chrome.debugger` key events (falls back to synthetic DOM events when the debugger cannot attach); Enter/Space that would submit a non-GET form or activate a flagged button/link previews unless `--confirm` | confirm | v1 | implemented |
+| `type <id> <text>` | `--name`/`--role`/`--nth`, `--file <path>` (or text `-` for stdin; 1 MiB cap; one trailing line break of a file is dropped), `--delay <ms>` (default 5), `--snap`, `--synthetic` | diff plus `input`; types the text at the caret key by key (a `,` is a real comma keystroke), unlike `fill` which sets the value; no newlines or control characters (use `press`) | none (no Enter) | v1 | implemented |
 | `form fill <formId>` | `--data '<json>'`, `--confirm`, `--snap` | without confirm: mapping plan + unmatched keys; with: diff | confirm | v1 | implemented |
-| `upload <id> <path...>` | `--debugger`, `--confirm`, `--snap` | diff (files attached) | confirm | v1 | implemented |
-| `submit <id>` | `--confirm`, `--snap` | preview, or diff incl. triggered requests | confirm | v1 | implemented |
+| `upload <id> <path...>` | `--name`/`--role`/`--nth` (then every argument is a path), `--debugger`, `--confirm`, `--snap` | diff (files attached) | confirm | v1 | implemented |
+| `submit <id>` | `--name`/`--role`/`--nth`, `--confirm`, `--snap` | preview, or diff incl. triggered requests | confirm | v1 | implemented |
+| `run <recipe>` | `--var key=value` (repeatable), `--var-file key=path` (repeatable; `-` = stdin; 1 MiB cap), `--confirm`, `--dry-run`, `--keep-going` | per-step summary `{ok, total, completed, skipped, steps:[{index,do,status,target?,...}]}`; stops before the first `"outward": true` step or rule-flagged step without `--confirm` with `{stoppedBefore, remaining, preview}` (exit 0); a failing step ends the run with its own error code plus `{step, steps}`; `--dry-run` prints the substituted plan and never touches the browser; see README "Recipes" | confirm | v1 | implemented |
 
 ## Network
 
@@ -117,5 +120,7 @@ Redaction: secrets, cookies, query values, numeric user ids in paths and cPanel 
 | `SERVICE_UNAVAILABLE`, `UNAUTHORIZED`, `SERVICE_STOPPED` | 6 | service not running / token rejected / stopped while the job waited |
 | `PORT_IN_USE` | 8 | port owned by another process (port + PID + hint) |
 | `TIMEOUT`, `CANCELLED`, `UNVERIFIED`, `INTERRUPTED`, `ORPHANED`, `INVALID_STATE`, `EXTENSION_ERROR` | 1 | job outcomes (see `queue show`) |
-| `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors |
+| `NOT_FOUND`, `UPLOAD_TOO_LARGE`, `LAYA_UNAVAILABLE` | 1 | generic errors; a `--name` selector with no match is `NOT_FOUND` with `candidates` |
+| `AMBIGUOUS_TARGET` | 1 | `--name` matched several elements; `candidates` lists id, role, name (use `--role`, a longer name or `--nth`) |
+| `VERIFY_FAILED`, `STEPS_FAILED` | 1 | `run`: a verify step did not hold / `--keep-going` run with failed steps |
 | `NO_TAB`, `CANNOT_ACCESS` | 1 | robber's tab closed / never opened; page not readable (chrome://, Web Store, blocked) |
