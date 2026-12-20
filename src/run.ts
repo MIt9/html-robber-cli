@@ -20,7 +20,7 @@ const TYPE: Record<string, "s" | "n" | "b" | "s|a"> = {
   path: "s|a", synthetic: "b", netIdle: "b", optional: "b", outward: "b", approved: "b",
 };
 const ACTS = ["click", "follow", "submit", "fill", "type", "press", "upload"];
-const FLAGGABLE = ["click", "follow", "submit", "press", "upload"]; // kinds the side-effect rules can flag: the only ones `approved` applies to
+const FLAGGABLE = ["upload"]; // `approved` applies to upload only: a recipe author may pre-approve sending a named local file, never a click, submit or key press
 const TOP = ["steps", "description"];
 
 export type Step = { do: string; optional?: boolean; outward?: boolean; approved?: boolean; [k: string]: unknown };

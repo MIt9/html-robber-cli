@@ -120,7 +120,7 @@ describe("recipe runner", () => {
     expect(a.calls.length).toBe(0); // act is the fake; check via result instead
     const dry: any = await runRecipe(write(steps), { ...opts, dryRun: true }, a.deps);
     expect(dry).toMatchObject({ approved: [0], outward: [1] }); expect(dry.steps[0].approved).toBe(true);
-    for (const step of [{ do: "click", name: "x", approved: true, outward: true }, { do: "fill", name: "x", text: "a", approved: true }, { do: "upload", name: "x", path: "a", approved: "yes" }])
+    for (const step of [{ do: "click", name: "x", approved: true }, { do: "upload", name: "x", path: "a", approved: true, outward: true }, { do: "fill", name: "x", text: "a", approved: true }, { do: "upload", name: "x", path: "a", approved: "yes" }])
       expect((await runRecipe(write([step]), opts, a.deps).catch((x) => x)).code, JSON.stringify(step)).toBe("USAGE");
     // approved does not unlock anything for other steps
     const b = fake({ act: async (k, p) => flagged(k, p) });
