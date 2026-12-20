@@ -1,3 +1,18 @@
+// Key name -> {key, code, keyCode, text?}; null when unknown. Shared by the trusted (debugger) and synthetic key paths.
+const ROBBER_NAMED_KEYS = { enter: ['Enter', 'Enter', 13, '\r'], tab: ['Tab', 'Tab', 9], escape: ['Escape', 'Escape', 27], esc: ['Escape', 'Escape', 27], backspace: ['Backspace', 'Backspace', 8], delete: ['Delete', 'Delete', 46], arrowup: ['ArrowUp', 'ArrowUp', 38], arrowdown: ['ArrowDown', 'ArrowDown', 40], arrowleft: ['ArrowLeft', 'ArrowLeft', 37], arrowright: ['ArrowRight', 'ArrowRight', 39], home: ['Home', 'Home', 36], end: ['End', 'End', 35], space: [' ', 'Space', 32, ' '] };
+const ROBBER_PUNCT = { ',': ['Comma', 188], '.': ['Period', 190], '/': ['Slash', 191], ';': ['Semicolon', 186], "'": ['Quote', 222], '-': ['Minus', 189], '=': ['Equal', 187], '[': ['BracketLeft', 219], ']': ['BracketRight', 221], '\\': ['Backslash', 220], '`': ['Backquote', 192] };
+function robberKeyInfo(name) {
+  const n = String(name ?? '');
+  const named = ROBBER_NAMED_KEYS[n === ' ' ? 'space' : n.toLowerCase()];
+  if (named) return { key: named[0], code: named[1], keyCode: named[2], ...(named[3] && { text: named[3] }) };
+  if (Array.from(n).length !== 1 || n < ' ' || n === '\x7f') return null;
+  const up = n.toUpperCase();
+  if (/^[a-z]$/i.test(n)) return { key: n, code: `Key${up}`, keyCode: up.charCodeAt(0), text: n };
+  if (/^[0-9]$/.test(n)) return { key: n, code: `Digit${n}`, keyCode: n.charCodeAt(0), text: n };
+  const pu = ROBBER_PUNCT[n];
+  return { key: n, code: pu ? pu[0] : '', keyCode: pu ? pu[1] : 0, text: n };
+}
+
 // Self-contained action & diff helpers. actPage and afterActPage are injected via executeScript,
 // so neither may reference module-level bindings outside its own body.
 function actPage(opts = {}, win = window) {
@@ -91,6 +106,61 @@ function actPage(opts = {}, win = window) {
         const res = fillOne(node, fid, val);
         if (res.error) return res;
       }
+      return { ok: true, perfBefore, urlBefore };
+    }
+
+    if (opts.action === 'focus') { // press/type: move focus to the element (or keep the focused one) before keys are sent
+      let target = doc.activeElement;
+      if (opts.id) {
+        if (!refs || typeof refs.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
+        target = refs.get(String(opts.id));
+        if (!target || !target.isConnected) return { error: target ? `Element ${opts.id} is no longer on the page.` : `Element ${opts.id} is not in the latest snapshot.`, code: 'STALE_REF' };
+        if (isDisabled(target)) return { error: `Element ${opts.id} is disabled.`, code: 'CANNOT_ACT' };
+        target.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+        target.focus?.();
+      } else if (!target || target === doc.body || target === doc.documentElement) {
+        return { error: 'No element is focused; pass an element id.', code: 'CANNOT_ACT' };
+      }
+      return { ok: true, perfBefore, urlBefore };
+    }
+
+    if (opts.action === 'key') { // synthetic keydown/keypress/input/keyup on the focused element (isTrusted false)
+      const k = opts.key;
+      const el = doc.activeElement || doc.body;
+      const KE = win.KeyboardEvent || KeyboardEvent, IE = win.InputEvent || InputEvent;
+      const init = { key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode, bubbles: true, cancelable: true, composed: true };
+      const t = tag(el);
+      const field = (t === 'INPUT' && !el.readOnly) || (t === 'TEXTAREA' && !el.readOnly);
+      const edit = (data, inputType) => { // replace the selection (or the char before/after the caret) like a real edit
+        const proto = t === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+        const set = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        const v = String(el.value ?? '');
+        let s = v.length, e = v.length;
+        try { if (el.selectionStart != null) { s = el.selectionStart; e = el.selectionEnd; } } catch { /* number/email inputs */ }
+        if (inputType === 'deleteContentBackward' && s === e) { if (s === 0) return; s--; }
+        if (inputType === 'deleteContentForward' && s === e) { if (e >= v.length) return; e++; }
+        const nv = v.slice(0, s) + data + v.slice(e);
+        if (set) set.call(el, nv); else el.value = nv;
+        try { el.setSelectionRange(s + data.length, s + data.length); } catch { /* unsupported type */ }
+        el.dispatchEvent(new IE('input', { bubbles: true, data: data || null, inputType }));
+      };
+      if (el.dispatchEvent(new KE('keydown', init))) {
+        if (k.text && k.key !== 'Enter') {
+          if (el.dispatchEvent(new KE('keypress', init)) && field) edit(k.text, 'insertText');
+          else if (el.isContentEditable) doc.execCommand?.('insertText', false, k.text);
+        } else if (k.key === 'Enter') {
+          el.dispatchEvent(new KE('keypress', { ...init, charCode: 13 }));
+          if (t === 'TEXTAREA' && field) edit('\n', 'insertLineBreak');
+          else if (t === 'INPUT' && el.form && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file'].includes((el.type || 'text').toLowerCase())) el.form.requestSubmit?.();
+          else if (el.isContentEditable) doc.execCommand?.('insertParagraph', false);
+          else if (t === 'BUTTON' || t === 'A' || (t === 'INPUT' && ['button', 'submit', 'reset', 'image'].includes((el.type || '').toLowerCase()))) el.click();
+        } else if (k.key === 'Backspace') {
+          if (field) edit('', 'deleteContentBackward'); else if (el.isContentEditable) doc.execCommand?.('delete', false);
+        } else if (k.key === 'Delete') {
+          if (field) edit('', 'deleteContentForward'); else if (el.isContentEditable) doc.execCommand?.('forwardDelete', false);
+        }
+      }
+      el.dispatchEvent(new KE('keyup', init));
       return { ok: true, perfBefore, urlBefore };
     }
 
@@ -364,7 +434,9 @@ function inspectPage(opts = {}, win = window) {
     const forms = win.__robberForms;
     const refs = win.__robberRefs;
     let el = null;
-    if (action === 'submit' && /^f\d+$/.test(id)) {
+    if (action === 'press' && !id) {
+      el = win.document.activeElement;
+    } else if (action === 'submit' && /^f\d+$/.test(id)) {
       if (!forms || typeof forms.get !== 'function') return { error: 'No active snapshot for this page.', code: 'STALE_REF' };
       el = forms.get(id);
     } else {
@@ -416,7 +488,7 @@ function inspectPage(opts = {}, win = window) {
     const rawName = attr(el, 'aria-label') || (t === 'input' && ['submit', 'reset', 'button'].includes(type) ? el.value : '') || (t !== 'input' && t !== 'textarea' && t !== 'select' && t !== 'form' ? el.textContent : '') || attr(el, 'alt') || attr(el, 'title') || (t === 'form' ? (attr(el, 'name') || attr(el, 'id') || id) : '') || '';
     const name = clean(rawName, 120) || undefined;
     const link = t === 'a' || t === 'area' ? el : el.closest?.('a[href], area[href]');
-    const rawHref = (action === 'follow' || action === 'click') && link ? (link.href || attr(link, 'href') || '') : '';
+    const rawHref = (action === 'follow' || action === 'click' || action === 'press') && link ? (link.href || attr(link, 'href') || '') : '';
     const href = rawHref ? redactUrl(rawHref) : undefined;
     return {
       action,
@@ -433,4 +505,4 @@ function inspectPage(opts = {}, win = window) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots, inspectPage };
+if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots, inspectPage, robberKeyInfo };

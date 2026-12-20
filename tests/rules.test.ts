@@ -33,3 +33,17 @@ test("word forms and link noun phrases", () => {
   expect(classify({ action: "submit", tag: "form", form: { method: "GET", action: "https://shop.test/account/delete" } }).sideEffect).toBe(true);
   expect(classify({ action: "click", tag: "a", href: "https://shop.test/logout" }).sideEffect).toBe(true);
 });
+test("press: only activating key presses are side effects, by the same rules as click/submit", () => {
+  const p = (t: object) => classify({ action: "press", ...t } as any);
+  expect(p({ key: "a", tag: "input", name: "Post title", form: { method: "POST" } }).sideEffect).toBe(false);
+  expect(p({ key: ",", tag: "input", name: "Tags" }).sideEffect).toBe(false);
+  expect(p({ key: "Enter", tag: "input", type: "text", name: "Tags" }).sideEffect).toBe(false); // no form
+  expect(p({ key: "Enter", tag: "input", type: "text", name: "Tags", form: { method: "GET" } }).sideEffect).toBe(false);
+  expect(p({ key: "Enter", tag: "input", type: "text", name: "Title", form: { method: "POST" } }).reasons).toContain("form method POST");
+  expect(p({ key: "Enter", tag: "textarea", form: { method: "POST" } }).sideEffect).toBe(false);
+  expect(p({ key: "Enter", tag: "button", type: "button", name: "Delete" }).sideEffect).toBe(true);
+  expect(p({ key: "Space", tag: "button", type: "button", name: "Delete" }).sideEffect).toBe(true);
+  expect(p({ key: "Space", tag: "input", type: "text", name: "Delete", form: { method: "POST" } }).sideEffect).toBe(false);
+  expect(p({ key: "Enter", tag: "a", href: "/logout" }).sideEffect).toBe(true);
+  expect(p({ key: "Tab", tag: "button", type: "submit", form: { method: "POST" } }).sideEffect).toBe(false);
+});

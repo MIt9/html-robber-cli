@@ -143,6 +143,8 @@ VIEWS.click = fmtDiff;
 VIEWS.fill = fmtDiff;
 VIEWS.submit = fmtDiff;
 VIEWS.upload = fmtDiff;
+VIEWS.press = fmtDiff;
+VIEWS.type = fmtDiff;
 VIEWS.wait = (r) => `Matched: ${(r.matched ?? []).join(", ")} (${r.elapsedMs}ms)\n${r.url ?? ""}`;
 VIEWS.find = (r) => [
   `Find ${JSON.stringify(r.intent)} · ${r.found ? "found" : "NOT FOUND (no element clears the threshold with a matching word)"} · laya: ${r.laya ? "true" : "false (text fallback)"}`,

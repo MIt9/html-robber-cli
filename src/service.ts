@@ -70,6 +70,8 @@ const TOOLS: Record<string, { kind: Kind; timeout: number }> = {
   click: { kind: "write", timeout: 30_000 },
   fill: { kind: "read", timeout: 20_000 },
   fillForm: { kind: "write", timeout: 30_000 },
+  press: { kind: "write", timeout: 30_000 },
+  type: { kind: "write", timeout: 120_000 },
   upload: { kind: "write", timeout: 60_000 },
   submit: { kind: "write", timeout: 60_000 },
   wait: { kind: "read", timeout: 15_000 },
@@ -426,14 +428,14 @@ export async function startService(cfg: Cfg) {
         cleanArgs.maxBytes = maxBytes;
       }
       let expectedGen: number | undefined;
-      if ((p.tool === "click" || p.tool === "follow" || p.tool === "submit") && !confirmed) {
+      if ((p.tool === "click" || p.tool === "follow" || p.tool === "submit" || p.tool === "press") && !confirmed) {
         const inspected = (await enqueueAndWait("inspect", { action: p.tool, id: cleanArgs.id }, TOOLS.inspect!.timeout)) as Target & { snapGen?: number };
         expectedGen = inspected.snapGen;
         const { snapGen: _sg, ...target } = inspected;
-        const verdict = classify({ ...target, action: p.tool as Action });
+        const verdict = classify({ ...target, action: p.tool as Action, key: cleanArgs.key as string | undefined });
         if (verdict.sideEffect) {
           const desc = [
-            `Would ${p.tool}`,
+            `Would ${p.tool}${p.tool === "press" ? ` ${cleanArgs.key}` : ""}`,
             target.tag,
             target.name ? JSON.stringify(target.name) : undefined,
             target.form ? `(${(target.form.method || "GET").toUpperCase()} ${target.form.action || ""})`.trim() : target.href ? `(${target.href})` : undefined,

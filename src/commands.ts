@@ -100,7 +100,10 @@ async function pageView(name: string, args: object, opts: Record<string, unknown
   }
   for (const part of only) {
     if (part === "text" && windowed) {
-      const text = String(s.text ?? ""), from = textFrom ?? 0, end = Math.min(text.length, from + (textLimit ?? TEXT_WINDOW));
+      // Offsets are UTF-16 units; a window never cuts a surrogate pair, so consecutive pages tile exactly.
+      const text = String(s.text ?? ""), split = (i: number) => i > 0 && i < text.length && /[\uDC00-\uDFFF]/.test(text[i]!) && /[\uD800-\uDBFF]/.test(text[i - 1]!);
+      let from = textFrom ?? 0; if (split(from)) from--;
+      let end = Math.min(text.length, from + (textLimit ?? TEXT_WINDOW)); if (split(end)) end++;
       Object.assign(out, { text: text.slice(from, end), textFrom: from, textEnd: end, ...(end < text.length && { nextTextFrom: end }) });
     } else out[part] = part === "links" || part === "elements"
       ? s[part].filter((e: any) => !re || re.test(`${e.text ?? e.name ?? ""} ${e.href ?? ""}`)).map(({ locators, ...e }: any) => e)
@@ -119,6 +122,13 @@ const TEXT_OUT: Opt = { type: "string", description: "With --only text: write `#
 const PROFILE_OPT: Opt = { type: "string", description: "Site profile JSON (default: built-in cPanel profile)" };
 const profileOf = (opts: Record<string, unknown>) => loadProfile(typeof opts.profile === "string" ? opts.profile : undefined);
 const CONFIRM: Opt = { type: "boolean", description: "Execute even if side-effect rules flag this action (otherwise returns a preview)" };
+const SYNTHETIC: Opt = { type: "boolean", description: "Send synthetic DOM key events instead of trusted debugger events (no debugger banner; some sites ignore untrusted keys)" };
+const KEYS = ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Space"];
+const canonKey = (k: string) => {
+  if (Array.from(k).length === 1 && k >= " " && k !== "\x7f") return k === " " ? "Space" : k;
+  const l = k.toLowerCase(), name = KEYS.find((n) => n.toLowerCase() === l) ?? (l === "esc" ? "Escape" : l === "return" ? "Enter" : undefined);
+  return name ?? usage(`Unknown key ${JSON.stringify(k)}`, `Use ${KEYS.join(", ")} or one printable character`);
+};
 const EL_ARG: Arg = { name: "id", description: "Element or link id from the latest snapshot (e.g. e1)", required: true };
 const SUBMIT_ARG: Arg = { name: "id", description: "Form id (f1) or element id inside a form (e.g. e1)", required: true };
 
@@ -255,6 +265,25 @@ export const COMMANDS: Record<string, Cmd> = {
     sideEffect: "none", output: DIFF_OUT,
     examples: ['robber fill e1 "alice@example.com"', 'robber fill e1 "hello" --snap'],
     run: ({ args, opts }) => tool("fill", { id: args[0]!, text: args[1]!, snap: !!opts.snap }),
+  },
+  press: {
+    description: "Press a key (Enter, Tab, Escape, Backspace, Delete, Arrow keys, Home, End, Space or one character such as ,) on an element or the focused one; trusted key events when the debugger can attach (previews Enter/Space that would activate something flagged unless --confirm)",
+    args: [{ name: "key", description: `One of ${KEYS.join(", ")} (case-insensitive; esc, return accepted) or a single printable character`, required: true }, { name: "id", description: "Element id from the latest snapshot to focus first (default: the focused element)" }],
+    options: { confirm: CONFIRM, snap: SNAP_FLAG, synthetic: SYNTHETIC },
+    sideEffect: "confirm", output: DIFF_OUT + "; {input:'trusted'|'synthetic'} added to the diff",
+    examples: ["robber press Enter e4", "robber press , e4", "robber press ArrowDown e4", "robber press Enter e4 --confirm"],
+    run: ({ args, opts }) => tool("press", { key: canonKey(args[0]!), ...(args[1] !== undefined && { id: args[1] }), confirm: !!opts.confirm, snap: !!opts.snap, synthetic: !!opts.synthetic }),
+  },
+  type: {
+    description: "Type text into an element key by key (keydown/keypress/input/keyup per character, a comma is a real comma keystroke) so comboboxes and autocompletes react; appends at the caret, unlike fill",
+    args: [EL_ARG, { name: "text", description: "Text to type (no newlines or control characters: use `press Enter`)", required: true }],
+    options: { delay: { type: "string", description: "Milliseconds between keystrokes (default 5)" }, snap: SNAP_FLAG, synthetic: SYNTHETIC },
+    sideEffect: "none", output: DIFF_OUT + "; {input:'trusted'|'synthetic'} added to the diff",
+    examples: ['robber type e4 "robot,cli,"', 'robber type e4 "react" --delay 20'],
+    run: ({ args, opts }) => {
+      if (/[\u0000-\u001f\u007f]/.test(args[1]!)) usage("type takes printable characters only", "Use `robber press Enter|Tab ...` for control keys");
+      return tool("type", { id: args[0]!, text: args[1]!, delay: nonNeg(opts, "delay") ?? 5, snap: !!opts.snap, synthetic: !!opts.synthetic });
+    },
   },
   "form fill": {
     description: "Map JSON data keys to form fields by meaning; previews plan unless --confirm is passed",

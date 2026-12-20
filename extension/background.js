@@ -475,14 +475,52 @@ function waitMaybeNav(tabId, settleMs = 300, maxMs = 20000) {
   return { promise, cancel };
 }
 
+// Sends keys to the focused element: trusted CDP key events when the debugger can attach (or is already attached
+// for network recording), else synthetic DOM events. Returns which path was used.
+async function sendKeys(tabId, args) {
+  const infos = (args.keys || []).map(robberKeyInfo);
+  const bad = infos.findIndex((i) => !i);
+  if (bad >= 0) throw toolError('CANNOT_ACT', `unknown key ${JSON.stringify(args.keys[bad])}`);
+  const delay = Math.max(0, Number(args.delay) || 0);
+  const pause = (i) => (delay && i < infos.length - 1 ? new Promise((r) => setTimeout(r, delay)) : null);
+  const own = !activeRecordings.has(tabId);
+  let trusted = !args.synthetic;
+  if (trusted && own) {
+    try { await chrome.debugger.attach({ tabId }, '1.3'); } catch { trusted = false; }
+  }
+  if (trusted) {
+    try {
+      const send = (m, p) => chrome.debugger.sendCommand({ tabId }, m, p);
+      await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+      for (let i = 0; i < infos.length; i++) {
+        const k = infos[i];
+        const p = { key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode, nativeVirtualKeyCode: k.keyCode };
+        await send('Input.dispatchKeyEvent', { ...p, type: k.text ? 'keyDown' : 'rawKeyDown', ...(k.text && { text: k.text, unmodifiedText: k.text }) });
+        await send('Input.dispatchKeyEvent', { ...p, type: 'keyUp' });
+        await pause(i);
+      }
+    } finally {
+      if (own) await chrome.debugger.detach({ tabId }).catch(() => {});
+    }
+    return 'trusted';
+  }
+  for (let i = 0; i < infos.length; i++) {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: actPage, args: [{ action: 'key', key: infos[i] }] });
+    if (r?.result?.error) throw toolError(r.result.code || 'CANNOT_ACT', r.result.error);
+    await pause(i);
+  }
+  return 'synthetic';
+}
+
 async function runAction(action, args) {
   const tab = await robberTab();
   const before = await loadSnap(tab.id);
-  const settleMs = action === 'follow' || action === 'submit' ? 2000 : (action === 'fill' || action === 'fillForm') ? 150 : 400;
+  const keys = action === 'press' || action === 'type';
+  const settleMs = action === 'follow' || action === 'submit' ? 2000 : (action === 'fill' || action === 'fillForm' || action === 'type') ? 150 : action === 'press' ? 800 : 400;
   const maxMs = action === 'follow' || action === 'submit' ? 25000 : 15000;
   const nav = waitMaybeNav(tab.id, settleMs, maxMs);
   const payload = {
-    action,
+    action: keys ? 'focus' : action,
     ...(action === 'fillForm' ? { items: args.items } : { id: args.id }),
     ...(action === 'fill' && { text: args.text }),
     ...(action === 'upload' && { files: args.files }),
@@ -504,6 +542,10 @@ async function runAction(action, args) {
     nav.cancel();
     throw toolError(r.result.code || 'CANNOT_ACT', r.result.error);
   }
+  let input;
+  if (keys) {
+    try { input = await sendKeys(tab.id, args); } catch (e) { nav.cancel(); throw e; }
+  }
   const navRes = await nav.promise;
   if (navRes.closed) throw toolError('NO_TAB', 'the robber tab was closed');
   if (navRes.navigated) await new Promise((res) => setTimeout(res, 400));
@@ -521,7 +563,8 @@ async function runAction(action, args) {
     });
     if (m?.result) meta = m.result;
   } catch { /* best-effort meta */ }
-  return diffSnapshots(before, after, meta);
+  const diff = diffSnapshots(before, after, meta);
+  return input ? { ...diff, input } : diff;
 }
 
 const TOOLS = {
@@ -668,6 +711,8 @@ const TOOLS = {
   follow: async (args) => runAction('follow', args),
   click: async (args) => runAction('click', args),
   fill: async (args) => runAction('fill', args),
+  press: async (args) => runAction('press', { ...args, keys: [args.key] }),
+  type: async (args) => runAction('type', { ...args, keys: Array.from(String(args.text ?? '')) }),
   fillForm: async (args) => runAction('fillForm', args),
   upload: async (args) => {
     if (!args.debugger) return runAction('upload', args);
