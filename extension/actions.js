@@ -235,6 +235,23 @@ function actPage(opts = {}, win = window) {
       return { ok: true, href, perfBefore, urlBefore };
     }
 
+    if (opts.action === 'trigger') { // upload --trigger: the full pointer sequence (menus such as Radix open on pointerdown), never a navigation or a form submit
+      if (isDisabled(el)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
+      if (tag(el) === 'A' || tag(el) === 'AREA' || el.closest?.('a[href]')) return { error: `Element ${id} is a link; a trigger must be a button.`, code: 'CANNOT_ACT' };
+      el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+      const form = el.form || el.closest?.('form');
+      const block = (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); };
+      form?.addEventListener('submit', block, true); // a default-type <button> in a form must not send it
+      try {
+        const Ptr = win.PointerEvent || win.MouseEvent;
+        const init = { bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1, pointerType: 'mouse', isPrimary: true };
+        for (const [type, C] of [['pointerdown', Ptr], ['mousedown', win.MouseEvent], ['pointerup', Ptr], ['mouseup', win.MouseEvent], ['click', win.MouseEvent]]) {
+          el.dispatchEvent(new C(type, type.endsWith('down') ? init : { ...init, buttons: 0 }));
+        }
+      } finally { form?.removeEventListener('submit', block, true); }
+      return { ok: true, perfBefore, urlBefore };
+    }
+
     if (opts.action === 'click') {
       if (isDisabled(el)) return { error: `Element ${id} is disabled.`, code: 'CANNOT_ACT' };
       el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
@@ -505,4 +522,65 @@ function inspectPage(opts = {}, win = window) {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots, inspectPage, robberKeyInfo };
+// Injected into the page's MAIN world (page scripts call input.click(), so the hook must live there). upload --trigger:
+// phase arm: swallow input.click()/showPicker() of file inputs (no native dialog) and remember them; find: pick the input the
+// page used or created; fill: set the files (DataTransfer) and fire input/change; disarm: remove the hook. Open shadow roots are searched.
+// ponytail: closed shadow roots and cross-origin iframes are not searched; a page can detect the temporary hook.
+function fileCapturePage(opts = {}, win = window) {
+  try {
+    const KEY = '__robberFileCap', P = win.HTMLInputElement.prototype, doc = win.document;
+    const isFile = (el) => (el.tagName || '').toUpperCase() === 'INPUT' && (el.type || '').toLowerCase() === 'file';
+    const all = (root, out = []) => {
+      for (const el of root.querySelectorAll('*')) { if (isFile(el)) out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); }
+      return out;
+    };
+    const cap = win[KEY];
+    if (opts.phase === 'arm') {
+      if (cap) return { ok: true, existing: cap.before.size };
+      const st = { captured: [], before: new Set(all(doc)), own: {}, target: null, how: '' };
+      for (const m of ['click', 'showPicker']) {
+        if (typeof P[m] !== 'function') continue;
+        const orig = P[m];
+        st.own[m] = Object.prototype.hasOwnProperty.call(P, m) ? orig : null;
+        P[m] = function (...a) { if (isFile(this)) { st.captured.push(this); return undefined; } return orig.apply(this, a); };
+      }
+      Object.defineProperty(win, KEY, { value: st, configurable: true });
+      return { ok: true, existing: st.before.size };
+    }
+    if (opts.phase === 'disarm') {
+      if (!cap) return { ok: true };
+      for (const [m, orig] of Object.entries(cap.own)) { if (orig) P[m] = orig; else delete P[m]; }
+      delete win[KEY];
+      return { ok: true };
+    }
+    if (!cap) return { error: 'File capture is not armed.', code: 'CANNOT_ACT' };
+    if (opts.phase === 'find') {
+      const now = all(doc);
+      const fresh = now.filter((el) => !cap.before.has(el));
+      const [el, how] = cap.captured.length ? [cap.captured.at(-1), 'captured'] : fresh.length ? [fresh.at(-1), 'appeared'] : now.length === 1 ? [now[0], 'existing'] : [null, ''];
+      if (el) { cap.target = el; cap.how = how; }
+      return { found: !!el, how, existing: now.length };
+    }
+    if (opts.phase === 'fill') {
+      const el = cap.target;
+      if (!el) return { error: 'No file input to fill.', code: 'CANNOT_ACT' };
+      const files = Array.isArray(opts.files) ? opts.files : [];
+      if (el.disabled) return { error: 'The file input is disabled.', code: 'CANNOT_ACT' };
+      if (files.length > 1 && !el.multiple) return { error: 'The file input does not accept multiple files.', code: 'CANNOT_ACT' };
+      const dt = new win.DataTransfer();
+      for (const f of files) {
+        const bin = atob(String(f.b64 || ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        dt.items.add(new win.File([bytes], String(f.name || 'file'), { type: String(f.type || 'application/octet-stream') }));
+      }
+      el.files = dt.files;
+      el.dispatchEvent(new win.Event('input', { bubbles: true }));
+      el.dispatchEvent(new win.Event('change', { bubbles: true }));
+      return { ok: true, how: cap.how, files: el.files.length, multiple: !!el.multiple, ...(el.getAttribute('accept') && { accept: String(el.getAttribute('accept')).slice(0, 100) }), detached: !el.isConnected };
+    }
+    return { error: `unknown phase ${opts.phase}`, code: 'CANNOT_ACT' };
+  } catch (e) { return { error: String((e && e.message) || e), code: 'CANNOT_ACT' }; }
+}
+
+if (typeof module !== 'undefined') module.exports = { actPage, afterActPage, diffSnapshots, inspectPage, fileCapturePage, robberKeyInfo };

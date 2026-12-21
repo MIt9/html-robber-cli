@@ -53,6 +53,7 @@ const ONLY: Opt = { type: "string", description: "Comma-separated parts to retur
 const BRIEF: Opt = { type: "boolean", description: "Compact view: title, url, forms with field names, interactive elements as {id, role, name, type?}; no locators, values or long text; elements inside overlays/dialogs are left out" };
 const GREP: Opt = { type: "string", description: "With --brief: keep only elements whose role/name/type match this case-insensitive regex, and add the matching page text lines (max 20) as textLines" };
 const OVERLAYS: Opt = { type: "boolean", description: "With --brief: also list elements inside fixed-position overlays/dialogs (cookie banners, modals, floating widgets)" };
+const HIDDEN: Opt = { type: "boolean", description: "Also list hidden, off-screen and shadow-DOM <input type=file> (role \"file input\", with hidden/offscreen, accept, multiple, files) so `upload <id>` can target them; ids stay valid for the next upload" };
 const TEXT_FROM: Opt = { type: "string", description: "Read page text from this character offset (needs/implies --only text); returns {text, textFrom, textEnd, nextTextFrom?} so a truncated page can be read to the end" };
 const TEXT_LIMIT: Opt = { type: "string", description: "Characters of text returned with --text-from (default 10000)" };
 const MATCH: Opt = { type: "string", description: "With --only: keep links/elements whose text, name or href matches this case-insensitive regex" };
@@ -66,10 +67,11 @@ const nonNeg = (opts: Record<string, unknown>, k: string) => {
 const TEXT_WINDOW = 10_000;
 
 // `open` / `snap`: --only, --brief and --text-from trim the full snapshot on the CLI side, so agents do not pay for locators and unused parts.
-async function pageView(name: string, args: object, opts: Record<string, unknown>) {
+async function pageView(name: string, args: Record<string, unknown>, opts: Record<string, unknown>) {
   const textFrom = nonNeg(opts, "text-from"), textLimit = nonNeg(opts, "text-limit");
   if (textLimit === 0) usage("--text-limit must be at least 1");
   const windowed = textFrom !== undefined || textLimit !== undefined, brief = !!opts.brief;
+  if (opts.hidden) args = { ...args, hidden: true };
   if (opts.overlays && !brief) usage("--overlays needs --brief");
   if (opts.grep !== undefined && !brief) usage("--grep needs --brief");
   if (opts.only === undefined && !brief && !windowed) {
@@ -94,7 +96,7 @@ async function pageView(name: string, args: object, opts: Record<string, unknown
     const nameOf = new Map(all.map((e: any) => [e.id, e.name]));
     out.forms = s.forms.map((f: any) => ({ id: f.id, action: f.action, method: f.method, fields: f.fields.map((id: string) => ({ id, name: nameOf.get(id) ?? "" })) }));
     out.elements = shown.filter((e: any) => !gre || gre.test(`${e.role} ${e.name} ${e.type ?? ""}`))
-      .map((e: any) => ({ id: e.id, role: e.role, name: String(e.name ?? "").slice(0, 80), ...(e.type && { type: e.type }), ...(e.overlay && { overlay: true }) }));
+      .map((e: any) => ({ id: e.id, role: e.role, name: String(e.name ?? "").slice(0, 80), ...(e.type && { type: e.type }), ...(e.overlay && { overlay: true }), ...(e.hidden && { hidden: true }), ...(e.offscreen && { offscreen: true }), ...(e.accept && { accept: e.accept }), ...(e.multiple && { multiple: true }) }));
     if (all.length > shown.length) out.overlaysOmitted = all.length - shown.length;
     if (gre) out.textLines = String(s.text ?? "").split("\n").filter((l) => gre!.test(l)).slice(0, 20).map((l) => l.trim().slice(0, 200));
     return out;
@@ -157,7 +159,7 @@ function textOf(rest: string[], opts: Record<string, unknown>): { text?: string;
   return rest[0] === "-" ? { file: "-" } : { text: rest[0] };
 }
 
-const SNAP_OUT = "{title, url, text, textLength, truncated?, nextTextFrom? (when truncated), elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], embedded:[{name, bytes}], omitted?}; elements/links inside fixed-position overlays or dialogs carry overlay:true";
+const SNAP_OUT = "{title, url, text, textLength, truncated?, nextTextFrom? (when truncated), elements:[{id, role, name, type?, value?, checked?, disabled?, files?:number, locators:string[]}], links:[{id, text, href, locators:string[]}], forms:[{id, action, method, fields, hidden?}], unsupported:[{kind, ...}], embedded:[{name, bytes}], omitted?}; elements/links inside fixed-position overlays or dialogs carry overlay:true; with --hidden file inputs are role \"file input\" and may carry hidden/offscreen/accept/multiple";
 const DIFF_OUT = "{url, urlChanged?, titleChanged?, appeared, disappeared, changed, validation, requests}; {preview:true, ...} when flagged without --confirm; or full snapshot with --snap; STALE_REF (exit 5)";
 
 export const COMMANDS: Record<string, Cmd> = {
@@ -167,7 +169,7 @@ export const COMMANDS: Record<string, Cmd> = {
     options: {
       focus: { type: "boolean", description: "After load, bring the tab to the front and focus its window. WARNING: brings Chrome to the front over other apps. web.telegram.org only gets its tab activated automatically, without window focus" },
       tab: { type: "string", description: "`active`: attach to the current tab without navigating it; the URL argument is ignored", values: ["active"] },
-      full: FULL, only: ONLY, match: MATCH, "text-out": TEXT_OUT, brief: BRIEF, grep: GREP, overlays: OVERLAYS, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT,
+      full: FULL, only: ONLY, match: MATCH, "text-out": TEXT_OUT, brief: BRIEF, grep: GREP, overlays: OVERLAYS, hidden: HIDDEN, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT,
     },
     sideEffect: "nav", output: `${SNAP_OUT}; with --brief: {title, url, textLength, forms, elements:[{id, role, name, type?}], overlaysOmitted?, textLines?}; with --only: {title, url, textLength} plus the chosen parts (text windowed by --text-from/--text-limit: {text, textFrom, textEnd, nextTextFrom?}) (with --text-out: text goes to the file, {path} added); NOT_CONNECTED (exit 4); CANNOT_ACCESS for pages robber cannot read`,
     examples: ["robber open https://example.com", "robber open example.com/login --tab active", "robber open example.com/job --only text,links --match apply", "robber open example.com/job --only text --text-out out/job.md", "robber open example.com --brief --grep login", "robber open example.com/long --text-from 2000 --text-limit 8000"],
@@ -181,9 +183,9 @@ export const COMMANDS: Record<string, Cmd> = {
   },
   snap: {
     description: "Compact snapshot of robber's current tab (last opened or attached); ids e1.. are valid until the next snapshot",
-    options: { full: FULL, only: ONLY, match: MATCH, brief: BRIEF, grep: GREP, overlays: OVERLAYS, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT },
+    options: { full: FULL, only: ONLY, match: MATCH, brief: BRIEF, grep: GREP, overlays: OVERLAYS, hidden: HIDDEN, "text-from": TEXT_FROM, "text-limit": TEXT_LIMIT },
     sideEffect: "none", output: `${SNAP_OUT}; with --brief: {title, url, textLength, forms, elements:[{id, role, name, type?}], overlaysOmitted?, textLines?}; with --only: {title, url, textLength} plus the chosen parts (text windowed by --text-from/--text-limit: {text, textFrom, textEnd, nextTextFrom?}); NO_TAB when the tab was closed or nothing was opened yet`,
-    examples: ["robber snap", "robber snap --full", "robber snap --only text", "robber snap --brief", "robber snap --brief --overlays", "robber snap --text-from 10000"],
+    examples: ["robber snap", "robber snap --full", "robber snap --only text", "robber snap --brief", "robber snap --brief --overlays", "robber snap --hidden --brief --grep \"file input\"", "robber snap --text-from 10000"],
     run: ({ opts }) => pageView("snap", {}, opts),
   },
   data: {
@@ -382,17 +384,24 @@ export const COMMANDS: Record<string, Cmd> = {
     run: idOnly("submit"),
   },
   upload: {
-    description: "Attach local files to a file input by snapshot id (previews unless --confirm)",
-    args: [OPT_EL_ARG, { name: "path", description: "Local file path(s) to upload (with --name, every argument is a path)", required: true, variadic: true }],
+    description: "Attach local files to a file input by snapshot id, --name, or via --trigger (previews unless --confirm); hidden, off-screen and shadow-DOM inputs work",
+    args: [OPT_EL_ARG, { name: "path", description: "Local file path(s) to upload (with --name or --trigger, every argument is a path)", required: true, variadic: true }],
     options: {
       ...SEL_OPTS,
+      trigger: { type: "string", description: "Name of a button that makes the page create or reveal its file input (e.g. \"Add files and more\"); robber clicks it, takes the input without opening the native file dialog, sets the files and presses Escape to close any menu. --role/--nth pick the button; not with an id, --name or --debugger" },
       debugger: { type: "boolean", description: "Use chrome.debugger DOM.setFileInputFiles fallback" },
       confirm: CONFIRM,
       snap: SNAP_FLAG,
     },
-    sideEffect: "confirm", output: "{preview:true, files} without --confirm; diff with --confirm; NOT_FOUND / UPLOAD_TOO_LARGE",
-    examples: ["robber upload e1 ./avatar.png", "robber upload e1 ./avatar.png --confirm", 'robber upload --name "Cover image" ./cover.png --confirm'],
+    sideEffect: "confirm", output: "{preview:true, files} without --confirm (nothing is clicked); diff + fileInput:{how, files, accept?, multiple?} with --trigger --confirm; NOT_FOUND / UPLOAD_TOO_LARGE",
+    examples: ["robber upload e1 ./avatar.png", "robber upload e1 ./avatar.png --confirm", 'robber upload --name "Cover image" ./cover.png --confirm', "robber snap --hidden --brief --grep file   # then: robber upload e75 ./a.png --confirm", 'robber upload --trigger "Add files and more" ./a.png --confirm'],
     run: ({ args, opts }) => {
+      if (opts.trigger !== undefined) {
+        if (opts.name !== undefined || opts.debugger) usage("--trigger cannot be combined with --name or --debugger", "--role and --nth pick the trigger button");
+        if (!String(opts.trigger).trim()) usage("--trigger must not be empty");
+        const { sel } = selOf(args, { ...opts, name: String(opts.trigger) });
+        return act("upload", { ...sel, paths: args, trigger: true, confirm: !!opts.confirm, snap: !!opts.snap });
+      }
       const { sel, rest } = selOf(args, opts);
       return act("upload", { ...sel, paths: rest, debugger: !!opts.debugger, confirm: !!opts.confirm, snap: !!opts.snap });
     },

@@ -86,7 +86,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       const t = tag(el);
       if (t === 'A') return hasAttr(el, 'href') || hasAttr(el, 'xlink:href') ? 'link' : null;
       if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
-      if (t === 'INPUT') { const ty = (el.type || 'text').toLowerCase(); return ty === 'hidden' ? null : INPUT_ROLE[ty] || 'textbox'; }
+      if (t === 'INPUT') { const ty = (el.type || 'text').toLowerCase(); return ty === 'hidden' ? null : ty === 'file' && opts.hidden ? 'file input' : INPUT_ROLE[ty] || 'textbox'; }
       if (t === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
       if (t === 'TEXTAREA') return 'textbox';
       const ce = attr(el, 'contenteditable')?.toLowerCase(); // the editing host only, not every node inside it
@@ -116,6 +116,13 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       for (const a of chain) overlayCache.set(a, r);
       return r;
     }
+    // opts.hidden: not within the viewport or zero-sized (typical of a visually hidden <input type=file>).
+    const offscreen = (el) => {
+      try {
+        const r = el.getBoundingClientRect(), w = win.innerWidth || 0, h = win.innerHeight || 0;
+        return r.right <= 0 || r.bottom <= 0 || (w > 0 && r.left >= w) || (h > 0 && r.top >= h) || (r.width === 0 && r.height === 0);
+      } catch { return false; }
+    };
     function nameOf(el, role) {
       const root = rootOf(el);
       const ids = (attr(el, 'aria-labelledby') || '').split(/\s+/).filter(Boolean);
@@ -212,7 +219,7 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
     // `scope` = path of the shadow host / iframe chain; the role form needs none (a resolver searches all roots).
     function locatorsOf(el, role, name, scope) {
       const root = rootOf(el), out = [];
-      if (!skippedEls && (role !== 'link' || !skippedLinks) && role && name && name.length <= NAME_MAX && roleNames.get(`${role}|${name}`) === 1) out.push(`role=${role}[name=${JSON.stringify(name)}]`);
+      if (!skippedEls && (role !== 'link' || !skippedLinks) && role && role !== 'file input' && name && name.length <= NAME_MAX && roleNames.get(`${role}|${name}`) === 1) out.push(`role=${role}[name=${JSON.stringify(name)}]`);
       const tid = attr(el, 'data-testid');
       if (tid && count(root, `[data-testid="${esc(tid)}"]`) === 1) out.push(join(scope, `[data-testid="${esc(tid)}"]`));
       const id = attr(el, 'id');
@@ -253,8 +260,8 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
         return;
       }
       if (!full && (isLink ? collectedLinks >= MAX_LINKS * 2 : collectedEls >= MAX_ELEMENTS * 2)) { if (isLink) skippedLinks++; else skippedEls++; return; }
-      if (!visible(el)) return;
-      const name = nameOf(el, role);
+      if (!visible(el) && role !== 'file input') return; // --hidden: display:none / hidden / visibility:hidden file inputs stay listed
+      const name = nameOf(el, role) || (role === 'file input' ? 'file input' : '');
       found.push({ el, role, name, scope, href });
       if (isLink) collectedHrefs.add(href);
       if (isLink) collectedLinks++; else collectedEls++;
@@ -317,6 +324,11 @@ function snapshotPage(opts = {}, win = window, ext = typeof chrome !== 'undefine
       const v = valueOf(el, role);
       if (v !== undefined) e.value = v;
       if (t === 'INPUT' && type === 'file') e.files = el.files ? el.files.length : 0; // presence only: no file names
+      if (role === 'file input') { // --hidden: why a human would not see it, and what it takes
+        if (!visible(el)) e.hidden = true; else if (offscreen(el)) e.offscreen = true;
+        if (attr(el, 'accept')) e.accept = clean(attr(el, 'accept'), 100);
+        if (el.multiple) e.multiple = true;
+      }
       if (role === 'checkbox' || role === 'radio' || role === 'switch') e.checked = typeof el.checked === 'boolean' ? el.checked : attr(el, 'aria-checked') === 'true';
       if (matches(el, ':disabled') || (CONTROLS.has(t) && closest(el, 'fieldset[disabled]')) || attr(el, 'aria-disabled') === 'true') e.disabled = true; // ponytail: ignores the first-<legend> exception
       if (inOverlay(el)) e.overlay = true;
