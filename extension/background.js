@@ -349,6 +349,8 @@ const saveSnap = (tabId, snap) => {
   lastSnap.set(tabId, snap);
   chrome.storage.session?.set?.({ [`robber_snap_${tabId}`]: snap }).catch?.(() => {});
 };
+// A `snap --hidden` listed file inputs: later snapshots of the tab keep listing them, so ids and diffs stay consistent.
+const keepsHidden = (snap) => !!snap?.elements?.some((e) => e.role === 'file input');
 const loadSnap = async (tabId) => {
   if (lastSnap.has(tabId)) return lastSnap.get(tabId);
   const k = `robber_snap_${tabId}`;
@@ -388,10 +390,10 @@ async function checkBlocker(tabId) {
   }
 }
 
-async function snapTab(tabId, full, preserveIds = false) {
+async function snapTab(tabId, full, preserveIds = false, hidden = false) {
   await checkBlocker(tabId);
   let r;
-  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full, preserveIds: !!preserveIds }] }); } catch (e) {
+  try { [r] = await chrome.scripting.executeScript({ target: { tabId }, func: snapshotPage, args: [{ full: !!full, preserveIds: !!preserveIds, ...(hidden && { hidden: true }) }] }); } catch (e) {
     if (!await chrome.tabs.get(tabId).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
     throw toolError('CANNOT_ACCESS', `cannot read this page: ${e?.message ?? e}`);
   }
@@ -566,7 +568,7 @@ async function runAction(action, args) {
   if (navRes.navigated) await new Promise((res) => setTimeout(res, 400));
 
   const wantSnap = !!args.snap;
-  const after = await snapTab(tab.id, wantSnap, !wantSnap);
+  const after = await snapTab(tab.id, wantSnap, !wantSnap, keepsHidden(before));
   if (wantSnap) return after;
 
   let meta = { validation: [], requests: [] };
@@ -582,16 +584,64 @@ async function runAction(action, args) {
   return input ? { ...diff, input } : diff;
 }
 
+// upload --trigger: click a button so the app creates/reveals its file input, take that input WITHOUT the native file dialog
+// (input.click() is swallowed in the page), set the files, then close any menu the click opened. Never submits.
+async function uploadViaTrigger(args) {
+  const tab = await robberTab();
+  const before = await loadSnap(tab.id);
+  const exec = async (world, func, a) => {
+    let r;
+    try { [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, ...(world && { world }), func, args: [a] }); } catch (e) {
+      if (!await chrome.tabs.get(tab.id).catch(() => null)) throw toolError('NO_TAB', 'the robber tab was closed');
+      throw toolError('CANNOT_ACCESS', `cannot act on this page: ${e?.message ?? e}`);
+    }
+    if (!r || r.result == null) throw toolError('CANNOT_ACCESS', 'the upload script returned nothing');
+    if (r.result.error) throw toolError(r.result.code || 'CANNOT_ACT', r.result.error);
+    return r.result;
+  };
+  const main = (a) => exec('MAIN', fileCapturePage, a);
+  const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+  let filled, clicked = false, meta = { validation: [], requests: [] };
+  await main({ phase: 'arm' });
+  try {
+    const t = await exec(null, actPage, { action: 'trigger', id: args.trigger, ...(args.expectedGen != null && { expectedGen: args.expectedGen }) });
+    clicked = true;
+    let found = await main({ phase: 'find' });
+    for (let i = 0; !found.found && i < 20; i++) { await wait(150); found = await main({ phase: 'find' }); }
+    if (!found.found) {
+      throw toolError('NOT_FOUND', found.existing
+        ? `The trigger revealed no file input and the page has ${found.existing} of them; run \`robber snap --hidden\` and upload by id.`
+        : 'The trigger revealed no file input; the app may need a menu item clicked first.');
+    }
+    filled = await main({ phase: 'fill', files: args.files });
+    meta.perfBefore = t.perfBefore;
+  } finally {
+    await main({ phase: 'disarm' }).catch(() => {});
+    if (clicked) { // close the menu/popover the trigger opened
+      await exec(null, actPage, { action: 'key', key: robberKeyInfo('Escape') }).catch(() => {});
+      await wait(200);
+    }
+  }
+  const wantSnap = !!args.snap;
+  const after = await snapTab(tab.id, wantSnap, !wantSnap, keepsHidden(before));
+  if (wantSnap) return { ...after, fileInput: filled };
+  try {
+    const [m] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: afterActPage, args: [{ perfBefore: meta.perfBefore ?? 0 }] });
+    if (m?.result) meta = m.result;
+  } catch { /* best-effort */ }
+  return { ...diffSnapshots(before, after, meta), fileInput: filled };
+}
+
 const TOOLS = {
   ping: async () => ({ version: VERSION, tabs: (await chrome.tabs.query({})).length }),
-  open: async ({ url, tab: mode, full, focus }) => {
+  open: async ({ url, tab: mode, full, focus, hidden }) => {
     if (!/^https?:\/\/[^/]/i.test(String(url ?? ''))) throw toolError('BAD_URL', 'only http(s) urls'); // the CLI checks too
     let tab;
     if (mode === 'active') {
       [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab) throw toolError('NO_TAB', 'no active tab');
       await chrome.storage.session.set({ robber_tabId: tab.id });
-      return snapTab(tab.id, full);
+      return snapTab(tab.id, full, false, hidden);
     } else tab = await groupTab();
     await chrome.storage.session.set({ robber_tabId: tab.id });
     const wait = loaded(tab.id);
@@ -606,10 +656,10 @@ const TOOLS = {
     if (focus) await focusTab(tab.id).catch(() => {});
     else if (NEEDS_FOCUS.test(finalUrl)) await focusTab(tab.id, false).catch(() => {});
     await new Promise((r) => setTimeout(r, 500)); // let SPAs render
-    return snapTab(tab.id, full);
+    return snapTab(tab.id, full, false, hidden);
   },
   focus: async () => focusTab((await robberTab()).id),
-  snap: async ({ full }) => snapTab((await robberTab()).id, full),
+  snap: async ({ full, hidden }) => snapTab((await robberTab()).id, full, false, hidden),
   data: async ({ name }) => {
     const tab = await robberTab();
     await checkBlocker(tab.id);
@@ -750,6 +800,7 @@ const TOOLS = {
   type: async (args) => runAction('type', { ...args, keys: Array.from(String(args.text ?? '')) }),
   fillForm: async (args) => runAction('fillForm', args),
   upload: async (args) => {
+    if (args.trigger) return uploadViaTrigger(args);
     if (!args.debugger) return runAction('upload', args);
     const tab = await robberTab();
     if (activeRecordings.has(tab.id)) throw toolError('CANNOT_ACT', 'cannot use upload debugger while network recording is active');
@@ -784,7 +835,7 @@ const TOOLS = {
       }).catch(() => {});
     }
     const wantSnap = !!args.snap;
-    const after = await snapTab(tab.id, wantSnap, !wantSnap);
+    const after = await snapTab(tab.id, wantSnap, !wantSnap, keepsHidden(before));
     if (wantSnap) return after;
     let meta = { validation: [], requests: [] };
     try {

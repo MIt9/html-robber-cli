@@ -531,8 +531,11 @@ export async function startService(cfg: Cfg) {
     },
     upload: async (p, signal) => {
       const id = String(p.id ?? "").trim();
+      const trigger = String(p.trigger ?? "").trim(); // button that makes the page create/reveal its file input
       const paths: string[] = Array.isArray(p.paths) ? p.paths.map(String) : [];
-      if (!id || !paths.length) throw new CliError("USAGE", "Element id and at least one file path are required.");
+      if (!(id || trigger) || !paths.length) throw new CliError("USAGE", "Element id (or trigger) and at least one file path are required.");
+      if (id && trigger) throw new CliError("USAGE", "Give a file input id or a trigger, not both.");
+      if (trigger && p.debugger) throw new CliError("USAGE", "--trigger cannot be combined with --debugger.");
 
       const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
       let total = 0;
@@ -566,36 +569,41 @@ export async function startService(cfg: Cfg) {
         throw jobError(r);
       };
 
-      const inspected = (await enqueueOne("inspect", { action: "upload", id }, TOOLS.inspect!.timeout)) as Target & { snapGen?: number };
+      const inspected = (await enqueueOne("inspect", { action: trigger ? "click" : "upload", id: trigger || id }, TOOLS.inspect!.timeout)) as Target & { snapGen?: number };
       const { snapGen, ...target } = inspected;
       const verdict = classify({ ...target, action: "upload" });
       if (!p.confirm) {
         return {
           preview: true,
           action: "upload",
-          id,
+          ...(trigger ? { trigger } : { id }),
           target,
           files: meta,
           reasons: verdict.reasons,
-          summary: `Would upload ${meta.map((m) => m.name).join(", ")} to ${id}`,
+          summary: trigger
+            ? `Would click ${target.name ? JSON.stringify(target.name) : trigger} to reveal a file input (no file dialog) and attach ${meta.map((m) => m.name).join(", ")}`
+            : `Would upload ${meta.map((m) => m.name).join(", ")} to ${id}`,
           hint: "Re-run with --confirm to execute.",
         };
       }
 
       const useDbg = !!p.debugger;
-      const fullArgs = useDbg
+      const b64Files = () => paths.map((fp) => ({
+        name: basename(fp),
+        type: (Bun.file(fp).type || "application/octet-stream").split(";")[0]!,
+        b64: readFileSync(fp).toString("base64"),
+      }));
+      const fullArgs = trigger
+        ? { trigger, snap: !!p.snap, ...(snapGen != null && { expectedGen: snapGen }), files: b64Files() }
+        : useDbg
         ? { id, debugger: true, paths, snap: !!p.snap, ...(snapGen != null && { expectedGen: snapGen }) }
         : {
             id,
             snap: !!p.snap,
             ...(snapGen != null && { expectedGen: snapGen }),
-            files: paths.map((fp) => ({
-              name: basename(fp),
-              type: (Bun.file(fp).type || "application/octet-stream").split(";")[0]!,
-              b64: readFileSync(fp).toString("base64"),
-            })),
+            files: b64Files(),
           };
-      const persisted = { id, files: meta.map(({ name, size }) => ({ name, size })), ...(useDbg && { debugger: true }), snap: !!p.snap };
+      const persisted = { ...(trigger ? { trigger } : { id }), files: meta.map(({ name, size }) => ({ name, size })), ...(useDbg && { debugger: true }), snap: !!p.snap };
       return enqueueOne("upload", fullArgs, TOOLS.upload!.timeout, persisted);
     },
     queue: (p) => {

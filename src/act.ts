@@ -8,7 +8,7 @@ import { isMissingTarget, pickTarget, type Kinds, type Picked, type Sel } from "
 
 // One implementation behind click/follow/submit/fill/type/press/upload (CLI) and the same steps in `robber run`.
 export type ActKind = "click" | "follow" | "submit" | "fill" | "type" | "press" | "upload";
-export type ActParams = Sel & { text?: string; file?: string; key?: string; paths?: string[]; delay?: number; synthetic?: boolean; debugger?: boolean; confirm?: boolean; snap?: boolean };
+export type ActParams = Sel & { text?: string; file?: string; key?: string; paths?: string[]; delay?: number; synthetic?: boolean; debugger?: boolean; trigger?: boolean; confirm?: boolean; snap?: boolean };
 
 export const tool = (name: string, args: object) => rpc("call", { tool: name, args }, live(loadCfg()));
 
@@ -22,9 +22,10 @@ export const canonKey = (k: string) => {
 // follow targets links; fill/type/upload/press/submit target form elements; click takes either.
 const KINDS: Record<ActKind, Kinds> = { follow: ["link"], click: ["element", "link"], submit: ["element"], fill: ["element"], type: ["element"], press: ["element"], upload: ["element"] };
 
-export async function resolveSel(sel: Sel, kind: ActKind): Promise<Picked> {
-  const snap = await tool("snap", { full: true }); // fresh ids, valid for the action that follows
-  return pickTarget(snap, { name: sel.name!, role: sel.role, nth: sel.nth }, KINDS[kind]);
+export async function resolveSel(sel: Sel, kind: ActKind, trigger = false): Promise<Picked> {
+  // upload lists hidden/off-screen file inputs too; a trigger is a plain button picked like a click target
+  const snap = await tool("snap", { full: true, ...(kind === "upload" && !trigger && { hidden: true }) }); // fresh ids, valid for the action that follows
+  return pickTarget(snap, { name: sel.name!, role: sel.role, nth: sel.nth }, KINDS[trigger ? "click" : kind]);
 }
 
 /** Poll fresh snapshots until an element (or link) with this name exists; TIMEOUT otherwise. Uses the matching tiers of the name selectors. */
@@ -81,7 +82,8 @@ export async function act(kind: ActKind, p: ActParams): Promise<any> {
   if (kind === "upload" && !p.paths?.length) usage("upload needs at least one file path");
   if (p.name === undefined && !p.id && kind !== "press") usage("Give an element id or --name <text>");
 
-  const id = p.name !== undefined ? (await resolveSel(p, kind)).id : p.id;
+  const id = p.name !== undefined ? (await resolveSel(p, kind, p.trigger)).id : p.id;
+  if (kind === "upload" && p.trigger) return rpc("upload", { trigger: id, paths: p.paths!.map((x) => resolvePath(x)), confirm: !!p.confirm, snap: !!p.snap }, live(loadCfg()));
   if (kind === "upload") return rpc("upload", { id, paths: p.paths!.map((x) => resolvePath(x)), debugger: !!p.debugger, confirm: !!p.confirm, snap: !!p.snap }, live(loadCfg()));
   return tool(kind, { ...(id !== undefined && { id }), ...body, ...(["click", "follow", "submit", "press"].includes(kind) && { confirm: !!p.confirm }), snap: !!p.snap });
 }

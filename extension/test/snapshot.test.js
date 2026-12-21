@@ -679,3 +679,44 @@ test("elements inside dialogs and fixed high z-index boxes are marked overlay; f
   expect(ov("No z-index")).toBeUndefined();
   expect(s.links[0].overlay).toBeUndefined();
 });
+
+// ---- hidden file inputs (snap --hidden) ----
+const HIDDEN_FILE_PAGE = `<main><button>Add files and more</button><label>Photo <input type="file" id="vis"></label>
+<input type="file" id="gone" style="display:none" accept="image/*" multiple>
+<div style="display:none"><input type="file" id="attr" aria-label="Resume"></div>
+<input type="file" id="off" aria-label="Offscreen" style="position:absolute;left:-9999px"></main>`;
+const stubRect = (w, id, rect) => { w.document.getElementById(id).getBoundingClientRect = () => ({ width: 10, height: 10, left: 0, top: 0, right: 10, bottom: 10, ...rect }); };
+
+test("hidden file inputs are not listed by default", async () => {
+  const w = await page(HIDDEN_FILE_PAGE);
+  const s = snapshotPage({ full: true }, w);
+  expect(s.elements.filter((e) => e.type === "file").map((e) => e.name)).toEqual(["Photo", "Offscreen"]);
+  expect(s.elements.some((e) => e.role === "file input")).toBe(false);
+});
+
+test("--hidden lists display:none (own or ancestor) and off-screen file inputs as role 'file input' with their traits", async () => {
+  const w = await page(HIDDEN_FILE_PAGE);
+  stubRect(w, "vis", {}); stubRect(w, "gone", {}); stubRect(w, "attr", {}); stubRect(w, "off", { left: -9999, right: -9989 });
+  const files = snapshotPage({ full: true, hidden: true }, w).elements.filter((e) => e.role === "file input");
+  expect(files.map(({ id, locators, ...e }) => e)).toEqual([
+    { role: "file input", name: "Photo", type: "file", files: 0 },
+    { role: "file input", name: "file input", type: "file", files: 0, hidden: true, accept: "image/*", multiple: true },
+    { role: "file input", name: "Resume", type: "file", files: 0, hidden: true },
+    { role: "file input", name: "Offscreen", type: "file", files: 0, offscreen: true },
+  ]);
+  expect(files.every((e) => e.locators.length > 0 && !e.locators.some((l) => l.startsWith("role=file input")))).toBe(true);
+});
+
+test("--hidden finds file inputs inside open shadow roots and keeps ids usable by actPage upload", async () => {
+  const w = await page(`<main><div id="host"></div></main>`);
+  const root = w.document.getElementById("host").attachShadow({ mode: "open" });
+  root.innerHTML = `<input type="file" style="display:none" aria-label="Deep">`;
+  const s = snapshotPage({ full: true, hidden: true }, w);
+  const deep = s.elements.find((e) => e.name === "Deep");
+  expect(deep).toMatchObject({ role: "file input", hidden: true });
+  expect(deep.locators.at(-1)).toContain(" >> ");
+  const { actPage } = require("../actions.js");
+  const b64 = Buffer.from("hi").toString("base64");
+  expect(actPage({ action: "upload", id: deep.id, files: [{ name: "a.txt", type: "text/plain", b64 }] }, w)).toMatchObject({ ok: true });
+  expect(root.querySelector("input").files.length).toBe(1);
+});

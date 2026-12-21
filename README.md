@@ -72,6 +72,7 @@ Safety: `--confirm` on `run` is the only thing that unlocks side effects, and it
 - `site show` contains redacted metadata (pages, forms, locators, embedded block names, endpoint facts) — no page values or embedded payloads.
 - A `HALT` result means a login wall, captcha or checkpoint. Only that site waits: resolve it in Chrome, then "Solved, resume" in the popup (or `robber service resume`). Never retry an `UNVERIFIED` side effect automatically.
 - `fill` sets a value and fires input/change. For comboboxes and tag inputs that react only to keystrokes use `type <id> <text>` (key by key, a `,` is a real comma) and `press <key> [<id>]` (Enter, Tab, Escape, arrows, `,` ...); they use trusted key events via `chrome.debugger` (Chrome shows its debugging banner) and fall back to synthetic DOM events, or use `--synthetic` to skip the debugger.
+- Hidden file inputs (chatgpt.com style): `robber snap --hidden --brief --grep file` lists them (`role: "file input"`, `hidden`/`offscreen`, `accept`, `multiple`); `robber upload e75 ./a.png --confirm` or `robber upload --name "file input" --nth 1 ./a.png --confirm` attaches to them, and `robber upload --trigger "Add files and more" ./a.png --confirm` clicks a button that creates the input and attaches the file without opening the native file dialog (details in [COMMANDS.md](COMMANDS.md)).
 - `click`, `submit`, `follow`, `press Enter|Space`, `form fill` and `upload` preview first when rules flag a side effect; pass `--confirm` only for the action you actually intend.
 
 ## Lifecycle

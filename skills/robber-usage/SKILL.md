@@ -42,6 +42,8 @@ robber click --name "Save draft"
 robber type  --name "Add up to 4 tags" "ai,cli,"   # real key events; a comma is a real comma
 robber press Enter --name "Search"
 robber upload --name "Upload Cover Image" /abs/cover.jpg --confirm
+robber snap --hidden --brief --grep file     # list hidden/off-screen/shadow file inputs (role "file input")
+robber upload --trigger "Add files and more" /abs/a.png --confirm   # click a button that creates the input, attach without a file dialog
 ```
 
 - Narrow with `--role button` or pick with `--nth 2`. Several matches without `--nth` fail with `AMBIGUOUS_TARGET` and list candidates; no match fails with `NOT_FOUND`.
